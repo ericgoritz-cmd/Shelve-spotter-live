@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#17201d">
+<title>Shelf Spotter Live</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,600..800&family=Atkinson+Hyperlegible:wght@400;700&display=swap">
+<style>
+/* Live camera fills the phone; the item card sits on top like a shelf tag; yellow marks the match. */
+:root { --ink: #17201d; --paper: #ffffff; --muted: #5b6763; --line: #d5dcd9; --tag: #ffd23f; --tag-ink: #2a2200; --go: #1f7a4d; --warn: #a8640a; --stop: #b3261e;
+  --display: "Archivo", "Arial Narrow", system-ui, sans-serif; --body: "Atkinson Hyperlegible", system-ui, sans-serif; }
+* { box-sizing: border-box; min-width: 0; }
+html, body { margin: 0; height: 100%; background: #0d1210; color: #fff; font: 16px/1.4 var(--body); overflow: hidden; }
+#cam { position: fixed; inset: 0; }
+video, #overlay, #frozen { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+#frozen { display: none; object-fit: contain; background: #0d1210; }
+.top { position: fixed; top: 0; left: 0; right: 0; padding: max(10px, env(safe-area-inset-top)) 12px 10px; display: grid; gap: 8px;
+  background: linear-gradient(#000c, #0000); }
+.card { background: var(--paper); color: var(--ink); border-radius: 12px; padding: 10px; display: grid; gap: 8px; box-shadow: 0 4px 18px #0006; }
+.card-row { display: flex; gap: 8px; align-items: center; }
+.name { flex: 1; font: 16px var(--body); padding: 10px; border-radius: 8px; border: 1.5px solid var(--line); background: #f3f5f4; color: var(--ink); min-height: 44px; }
+.aisle { font: 800 .95rem var(--display); font-stretch: 85%; background: var(--tag); color: var(--tag-ink); padding: 4px 8px; border-radius: 4px; white-space: nowrap; }
+.btn { font: 700 .95rem var(--body); border-radius: 10px; padding: 10px 14px; border: 1.5px solid var(--ink); background: #fff; color: var(--ink); min-height: 44px; cursor: pointer; }
+.btn.dark { background: var(--ink); color: #fff; }
+.btn.tag { background: var(--tag); border-color: var(--tag); color: var(--tag-ink); }
+.btn:focus-visible, .name:focus-visible, .pick:focus-visible { outline: 3px solid var(--tag); outline-offset: 2px; }
+.picks { display: flex; gap: 6px; overflow-x: auto; }
+.pick { flex: none; font: 700 .8rem var(--body); padding: 6px 10px; border-radius: 999px; border: 1px solid var(--line); background: #e4e9e7; color: var(--ink); max-width: 80vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+input[type=file] { display: none; }
+.bottom { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 12px max(14px, env(safe-area-inset-bottom)); display: grid; gap: 10px;
+  background: linear-gradient(#0000, #000d 40%); }
+.status { display: flex; align-items: center; gap: 10px; font-size: 1rem; }
+.status b { font: 800 1.15rem var(--display); font-stretch: 85%; letter-spacing: .02em; text-transform: uppercase; }
+.dot { width: 12px; height: 12px; border-radius: 50%; background: var(--warn); flex: none; }
+.dot.go { background: #5fd39a; } .dot.stop { background: #ff8a80; }
+@media (prefers-reduced-motion: no-preference) { .dot.scan { animation: pulse 1s infinite; } @keyframes pulse { 50% { opacity: .3; } } }
+.detail { font-size: .95rem; color: #d9e2de; margin: 0; }
+.detail q { color: var(--tag); font-weight: 700; }
+.ctrls { display: flex; gap: 8px; }
+.ctrls .btn { flex: 1; }
+.start { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; background: #0d1210; text-align: center; }
+.start h1 { font: 800 2.4rem/1 var(--display); font-stretch: 75%; text-transform: uppercase; margin: 0 0 12px; }
+.start h1 span { background: var(--tag); color: var(--tag-ink); padding: 0 .15em; }
+.start p { color: #b8c4bf; max-width: 34ch; margin: 0 auto 18px; }
+.start .btn { font-size: 1.1rem; padding: 14px 22px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="cam">
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="frozen"></canvas>
+  <canvas id="overlay"></canvas>
+</div>
+
+<div class="top">
+  <div class="card">
+    <div class="card-row">
+      <input class="name" id="itemName" type="text" autocomplete="off" placeholder="Item name, e.g. Campbell's Chicken Noodle 10.75 oz" aria-label="Item name">
+      <span class="aisle" id="aisle" hidden></span>
+    </div>
+    <div class="picks" id="picks" hidden></div>
+    <div class="card-row">
+      <button class="btn" id="shotBtn" type="button">Order screenshot</button>
+      <button class="btn" id="torchBtn" type="button" hidden>Light off</button>
+    </div>
+  </div>
+  <input type="file" id="shotInput" accept="image/*">
+</div>
+
+<div class="bottom">
+  <div class="status"><span class="dot" id="dot"></span><div><b id="state">Loading</b><p class="detail" id="detail">Getting the tag reader ready…</p></div></div>
+  <div class="ctrls">
+    <button class="btn tag" id="resumeBtn" type="button" hidden>Keep scanning</button>
+    <button class="btn" id="pauseBtn" type="button" hidden>Pause</button>
+  </div>
+</div>
+
+<div class="start" id="start">
+  <div>
+    <h1>Shelf <span>Spotter</span> Live</h1>
+    <p>Type the item or add the order screenshot, then sweep the camera slowly along the shelf tags. Your phone buzzes when it spots the tag.</p>
+    <button class="btn tag" id="startBtn" type="button">Start camera</button>
+    <p class="detail" id="startNote" style="margin-top:14px"></p>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+{
+// Shelf-tag matcher: score OCR word clusters against an item name.
+// Shared by the page (inlined) and the node test.
+const TagMatch = (() => {
+  const STOP = new Set(["THE","AND","OF","WITH","FOR","IN","A","AN","BY","OR","TO","SOUP","CAN","PACK","EACH","OZ","LB","LBS","CT","FL","G","ML","PK","COUNT","OUNCE","OUNCES"]);
+  const norm = s => (s || "").toUpperCase().replace(/[’']/g, "").replace(/[^A-Z0-9.]+/g, " ").trim();
+  const words = s => norm(s).split(/\s+/).filter(Boolean);
+
+  function sizesOf(s) {
+    const out = [];
+    const re = /(\d+(?:\.\d+)?)\s*(FL\s*OZ|OZ|LBS?|CT|COUNT|PK|PACK|G|ML|L)\b/g;
+    let m; const t = norm(s).replace(/(\d)\s*\b0[Z2]\b/g, "$1 OZ").replace(/(\d)(?:0Z|02|OZ)\b/g, "$1 OZ");
+    while ((m = re.exec(t))) out.push(parseFloat(m[1]));
+    return out;
+  }
+  function itemTokens(name) {
+    return words(name).filter(w => !STOP.has(w) && /[A-Z]/.test(w) && w.length >= 2)
+      .filter((w, i, a) => a.indexOf(w) === i);
+  }
+  function isSubseq(short, long) {
+    let i = 0; for (const ch of long) if (ch === short[i]) i++; return i === short.length;
+  }
+  function lev(a, b) {
+    if (Math.abs(a.length - b.length) > 2) return 9;
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+    for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return d[a.length][b.length];
+  }
+  // How well one tag word stands for one item word (0..1).
+  function tokScore(item, tag) {
+    if (!tag || !/[A-Z]/.test(tag)) return 0;
+    if (item === tag) return 1;
+    if (tag.length >= 3 && item.length >= 4 && tag[0] === item[0]) {
+      if (isSubseq(tag, item) && tag.length >= Math.min(4, item.length * 0.4)) return 0.85; // CHKN, NDL, CMPBL
+      if (item.startsWith(tag)) return 0.85;                                            // CAMP for CAMPBELLS
+    }
+    const d = lev(item, tag);
+    if (item.length >= 4 && d <= 1) return 0.85;
+    if (item.length >= 7 && d <= 2) return 0.7;
+    return 0;
+  }
+
+  // words: [{text, x0,y0,x1,y1, conf}]. Groups words that sit close together into tags.
+  function cluster(ws) {
+    const n = ws.length, parent = ws.map((_, i) => i);
+    const find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+    const hs = ws.map(w => w.y1 - w.y0).sort((a, b) => a - b);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const a = ws[i], b = ws[j], h = Math.max(6, Math.min(a.y1 - a.y0, b.y1 - b.y0));
+      const gx = Math.max(0, Math.max(a.x0, b.x0) - Math.min(a.x1, b.x1));
+      const gy = Math.max(0, Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1));
+      const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+      if ((gy < h * 0.5 && gx < h * 1.6) || (gy < h * 1.6 && ox > -h * 0.5)) parent[find(i)] = find(j);
+    }
+    const groups = new Map();
+    ws.forEach((w, i) => { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(w); });
+    return [...groups.values()];
+  }
+
+  function scoreGroup(tokens, sizes, group) {
+    const tagWords = group.flatMap(w => words(w.text));
+    let got = 0, total = 0, hits = 0; const used = new Set();
+    for (const t of tokens) {
+      const wgt = Math.min(t.length, 8); total += wgt;
+      let best = 0, bi = -1;
+      tagWords.forEach((tw, i) => { const s = tokScore(t, tw); if (s > best) { best = s; bi = i; } });
+      if (best > 0) { got += best * wgt; hits++; used.add(bi); }
+    }
+    if (!total) return null;
+    let score = got / total;
+    const tagSizes = sizesOf(tagWords.join(" "));
+    const sizeHit = sizes.length && tagSizes.some(s => sizes.some(z => Math.abs(z - s) < 0.01));
+    if (sizeHit) score += 0.12;
+    else if (sizes.length && tagSizes.length) score -= 0.1;
+    // Extra words on the tag that the item doesn't have (LOW SODIUM, CHUNKY) point to a different variant.
+    const extra = tagWords.filter((w, i) => !used.has(i) && /^[A-Z]{3,}$/.test(w) && !STOP.has(w)).length;
+    score -= Math.min(0.24, extra * 0.06);
+    const need = tokens.length === 1 ? 1 : 2;
+    if (hits < need) return null;
+    const x0 = Math.min(...group.map(w => w.x0)), y0 = Math.min(...group.map(w => w.y0));
+    const x1 = Math.max(...group.map(w => w.x1)), y1 = Math.max(...group.map(w => w.y1));
+    return { score, hits, of: tokens.length, sizeHit: !!sizeHit, text: group.map(w => w.text).join(" "), box: [x0, y0, x1, y1] };
+  }
+
+  function find(itemName, ocrWords) {
+    const tokens = itemTokens(itemName), sizes = sizesOf(itemName);
+    const ws = ocrWords.filter(w => w.text && w.text.trim() && (w.conf == null || w.conf > 10));
+    const out = cluster(ws).map(g => scoreGroup(tokens, sizes, g)).filter(r => r && r.score >= 0.45);
+    return out.sort((a, b) => b.score - a.score);
+  }
+  return { find, itemTokens, sizesOf, tokScore };
+})();
+
+const $ = id => document.getElementById(id);
+const video = $("video"), overlay = $("overlay"), frozen = $("frozen");
+let ocr = null, stream = null, track = null, running = false, paused = false, torchOn = false, wake = null, lastBuzz = 0;
+const grab = document.createElement("canvas");
+
+// ---------- Tag reader ----------
+(async () => {
+  try {
+    ocr = await Tesseract.createWorker("eng", 1);
+    await ocr.setParameters({ tessedit_pageseg_mode: "11" });
+    setState("", "Ready", "Start the camera to begin.");
+  } catch (e) { setState("stop", "Reader failed", "Check your signal and reload the page."); }
+})();
+let ocrChain = Promise.resolve();
+function recognize(canvas, psm) {
+  const job = ocrChain.then(async () => {
+    await ocr.setParameters({ tessedit_pageseg_mode: psm });
+    const { data } = await ocr.recognize(canvas);
+    if (psm !== "11") await ocr.setParameters({ tessedit_pageseg_mode: "11" });
+    return data;
+  });
+  ocrChain = job.catch(() => {});
+  return job;
+}
+
+function setState(kind, title, detailHtml) {
+  $("dot").className = "dot " + kind; $("state").textContent = title; $("detail").innerHTML = detailHtml;
+}
+const esc = t => String(t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pretty = t => t.replace(/(\d)\s*(?:0Z|02|0z)\b/g, "$1 OZ");
+const nameVal = () => $("itemName").value.trim();
+try { $("itemName").value = localStorage.getItem("ss-item") || ""; } catch {}
+$("itemName").addEventListener("input", () => { try { localStorage.setItem("ss-item", nameVal()); } catch {} });
+
+// ---------- Camera ----------
+$("startBtn").onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    video.srcObject = stream; await video.play();
+    track = stream.getVideoTracks()[0];
+    try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.torch) $("torchBtn").hidden = false; } catch {}
+    try { if (track.getCapabilities && track.getCapabilities().focusMode?.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
+    $("start").hidden = true; $("pauseBtn").hidden = false;
+    try { wake = await navigator.wakeLock?.request("screen"); } catch {}
+    running = true; loop();
+  } catch (e) {
+    $("startNote").textContent = "Couldn't open the camera. Allow camera access for this site in Chrome, then tap Start again.";
+  }
+};
+document.addEventListener("visibilitychange", async () => { if (document.visibilityState === "visible" && running) { try { wake = await navigator.wakeLock?.request("screen"); } catch {} } });
+$("torchBtn").onclick = async () => {
+  torchOn = !torchOn;
+  try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); $("torchBtn").textContent = torchOn ? "Light on" : "Light off"; }
+  catch { torchOn = false; $("torchBtn").hidden = true; }
+};
+$("pauseBtn").onclick = () => { paused = !paused; $("pauseBtn").textContent = paused ? "Resume" : "Pause"; if (!paused) loop(); else setState("", "Paused", "Tap Resume to keep scanning."); };
+$("resumeBtn").onclick = () => { frozen.style.display = "none"; clearOverlay(); $("resumeBtn").hidden = true; $("pauseBtn").hidden = false; paused = false; loop(); };
+
+// ---------- Scan loop: read a frame, match, repeat ----------
+let looping = false;
+async function loop() {
+  if (looping) return; looping = true;
+  try {
+    while (running && !paused) {
+      const name = nameVal();
+      if (!ocr) { await sleep(300); continue; }
+      if (!name) { setState("", "Add the item", "Type the name at the top, or add the order screenshot."); await sleep(500); continue; }
+      if (!video.videoWidth) { await sleep(200); continue; }
+      if (!$("state").textContent.match(/Scanning|Maybe/)) setState("scan", "Scanning", "Sweep slowly along the tags. Hold steady for a second on each section.");
+      const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 1600 / Math.max(vw, vh));
+      grab.width = Math.round(vw * k); grab.height = Math.round(vh * k);
+      grab.getContext("2d").drawImage(video, 0, 0, grab.width, grab.height);
+      const snap = document.createElement("canvas"); snap.width = grab.width; snap.height = grab.height; snap.getContext("2d").drawImage(grab, 0, 0);
+      let data; try { data = await recognize(grab, "11"); } catch { await sleep(300); continue; }
+      if (!running || paused || nameVal() !== name) continue;
+      const words = (data.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox }));
+      const res = TagMatch.find(name, words);
+      const best = res[0];
+      if (best && best.score >= 0.7) { found(snap, best, res[1], true); break; }
+      if (best && best.score >= 0.5) { hint(best); continue; }
+      const readable = words.filter(w => /[A-Za-z]{3,}/.test(w.text) && w.conf > 40).length;
+      setState("scan", "Scanning", readable < 3 ? "Can't read tags here. Move closer or hold steadier." : "Sweep slowly along the tags. Hold steady for a second on each section.");
+      clearOverlay();
+    }
+  } finally { looping = false; }
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function hint(best) {
+  drawBoxes(null, best, false);
+  setState("scan", "Maybe here", `Possible tag ${q(best.text)}. Hold steady on it.`);
+}
+function found(snap, best, second, strong) {
+  paused = true; buzz([150, 80, 150]);
+  frozen.width = snap.width; frozen.height = snap.height; frozen.getContext("2d").drawImage(snap, 0, 0); frozen.style.display = "block";
+  drawBoxes(snap, best, true);
+  let msg = `Tag reads ${q(best.text)}. Your item sits right above it. Slot looks empty? Check behind the front row.`;
+  if (second && best.score - second.score < 0.15 && second.text !== best.text) msg += ` Look-alike nearby: ${q(second.text)}.`;
+  setState("go", "Found it", msg);
+  $("pauseBtn").hidden = true; $("resumeBtn").hidden = false;
+}
+const q = t => "<q>" + esc(pretty(t)) + "</q>";
+function buzz(p) { const now = Date.now(); if (now - lastBuzz < 1500) return; lastBuzz = now; try { navigator.vibrate && navigator.vibrate(p); } catch {} }
+
+// Map frame coordinates onto the screen (the video is shown with object-fit: cover).
+function mapper() {
+  const W = overlay.clientWidth, H = overlay.clientHeight, fw = grab.width, fh = grab.height;
+  const fit = frozen.style.display === "block" ? Math.min : Math.max;
+  const s = fit(W / fw, H / fh), ox = (W - fw * s) / 2, oy = (H - fh * s) / 2;
+  return (x, y) => [x * s + ox, y * s + oy];
+}
+function clearOverlay() { const g = overlay.getContext("2d"); overlay.width = overlay.clientWidth * devicePixelRatio; overlay.height = overlay.clientHeight * devicePixelRatio; g.clearRect(0, 0, overlay.width, overlay.height); }
+function drawBoxes(snap, best, strong) {
+  clearOverlay();
+  const g = overlay.getContext("2d"), d = devicePixelRatio; g.scale(d, d);
+  const m = mapper(), p = Math.max(6, (best.box[3] - best.box[1]) * 0.35);
+  const [x0, y0] = m(best.box[0] - p, best.box[1] - p), [x1, y1] = m(best.box[2] + p, best.box[3] + p);
+  if (strong) { g.fillStyle = "rgba(0,0,0,.45)"; g.beginPath(); g.rect(0, 0, overlay.clientWidth, overlay.clientHeight); g.rect(x1, y0, x0 - x1, y1 - y0); g.fill("evenodd"); }
+  g.strokeStyle = "#ffd23f"; g.lineWidth = strong ? 5 : 3; g.setLineDash(strong ? [] : [10, 8]); g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]);
+  if (strong) {
+    const cx = (x0 + x1) / 2, a = 26;
+    if (y0 > a * 3) { g.fillStyle = "#ffd23f"; g.beginPath(); g.moveTo(cx, y0 - a * 2.4); g.lineTo(cx - a * .8, y0 - a * 1.3); g.lineTo(cx + a * .8, y0 - a * 1.3); g.closePath(); g.fill(); g.fillRect(cx - a * .28, y0 - a * 1.35, a * .56, a * 1.1); }
+    g.font = "800 20px Archivo, Arial Narrow, sans-serif"; const t = "THIS TAG", tw = g.measureText(t).width + 16;
+    const tx = Math.min(Math.max(4, cx - tw / 2), overlay.clientWidth - tw - 4), ty = Math.min(overlay.clientHeight - 4, y1 + 30);
+    g.fillStyle = "#ffd23f"; g.fillRect(tx, ty - 26, tw, 26); g.fillStyle = "#2a2200"; g.fillText(t, tx + 8, ty - 7);
+  }
+}
+addEventListener("resize", () => { if (frozen.style.display === "block") clearOverlay(); });
+
+// ---------- Order screenshot: fill in the name and aisle ----------
+$("shotBtn").onclick = () => $("shotInput").click();
+$("shotInput").onchange = async e => {
+  const f = e.target.files[0]; if (!f || !ocr) return; e.target.value = "";
+  $("shotBtn").textContent = "Reading…";
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(f); });
+    const c = document.createElement("canvas"), k = Math.min(1, 1400 / Math.max(img.width, img.height));
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const data = await recognize(c, "3"), full = data.text || "";
+    const am = full.match(/\bAISLE\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{0,5})\b/i);
+    $("aisle").hidden = !am; if (am) $("aisle").textContent = "Aisle " + am[1].toUpperCase();
+    const lines = (data.lines || []).map(l => ({ t: l.text.replace(/\s+/g, " ").trim(), h: l.bbox.y1 - l.bbox.y0 }))
+      .filter(l => l.t.length >= 6 && l.t.length <= 90 && (l.t.match(/[A-Za-z]{2,}/g) || []).length >= 2
+        && !/\$|\d{1,2}:\d{2}|aisle|substitut|customer|replace|item[s]? \(|qty|quantity|deliver|pick ?up|scan/i.test(l.t))
+      .sort((a, b) => b.h - a.h || b.t.length - a.t.length).slice(0, 5);
+    if (lines[0]) { $("itemName").value = lines[0].t; try { localStorage.setItem("ss-item", lines[0].t); } catch {} }
+    const picks = $("picks"); picks.innerHTML = "";
+    lines.forEach(l => { const b = document.createElement("button"); b.type = "button"; b.className = "pick"; b.textContent = l.t;
+      b.onclick = () => { $("itemName").value = l.t; try { localStorage.setItem("ss-item", l.t); } catch {} }; picks.appendChild(b); });
+    picks.hidden = lines.length < 2;
+    if (!lines.length) setState("", "Type the name", "Couldn't read a name from that screenshot.");
+  } catch { setState("", "Type the name", "Couldn't read that screenshot."); }
+  $("shotBtn").textContent = "Order screenshot";
+  if (paused && $("resumeBtn").hidden === false) $("resumeBtn").click();
+};
+}
+</script>
+</body>
+</html>
