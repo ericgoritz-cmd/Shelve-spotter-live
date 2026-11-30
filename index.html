@@ -93,7 +93,7 @@ input[type=file] { display: none; }
 // Shelf-tag matcher: score OCR word clusters against an item name.
 // Shared by the page (inlined) and the node test.
 const TagMatch = (() => {
-  const STOP = new Set(["THE","AND","OF","WITH","FOR","IN","A","AN","BY","OR","TO","SOUP","CAN","PACK","EACH","OZ","LB","LBS","CT","FL","G","ML","PK","COUNT","OUNCE","OUNCES"]);
+  const STOP = new Set(["THE","AND","OF","WITH","FOR","IN","A","AN","BY","OR","TO","SOUP","CAN","PACK","EACH","OZ","LB","LBS","CT","FL","G","ML","PK","COUNT","OUNCE","OUNCES","PROOF","BOTTLE","BOTTLES","JAR","BOX","BAG","CANS","SIZE","VALUE","NEW"]);
   const norm = s => (s || "").toUpperCase().replace(/[’']/g, "").replace(/[^A-Z0-9.]+/g, " ").trim();
   const words = s => norm(s).split(/\s+/).filter(Boolean);
 
@@ -152,27 +152,60 @@ const TagMatch = (() => {
 
   function scoreGroup(tokens, sizes, group) {
     const tagWords = group.flatMap(w => words(w.text));
-    let got = 0, total = 0, hits = 0; const used = new Set();
-    for (const t of tokens) {
+    let got = 0, total = 0, hits = 0, brand = false; const used = new Set();
+    tokens.forEach((t, ti) => {
       const wgt = Math.min(t.length, 8); total += wgt;
       let best = 0, bi = -1;
       tagWords.forEach((tw, i) => { const s = tokScore(t, tw); if (s > best) { best = s; bi = i; } });
-      if (best > 0) { got += best * wgt; hits++; used.add(bi); }
-    }
+      if (best > 0) { got += best * wgt; hits++; used.add(bi); if (ti === 0) brand = true; }
+    });
     if (!total) return null;
-    let score = got / total;
-    const tagSizes = sizesOf(tagWords.join(" "));
-    const sizeHit = sizes.length && tagSizes.some(s => sizes.some(z => Math.abs(z - s) < 0.01));
-    if (sizeHit) score += 0.12;
-    else if (sizes.length && tagSizes.length) score -= 0.1;
-    // Extra words on the tag that the item doesn't have (LOW SODIUM, CHUNKY) point to a different variant.
-    const extra = tagWords.filter((w, i) => !used.has(i) && /^[A-Z]{3,}$/.test(w) && !STOP.has(w)).length;
-    score -= Math.min(0.24, extra * 0.06);
     const need = tokens.length === 1 ? 1 : 2;
     if (hits < need) return null;
+    // Tag words that mean something (not numbers, not filler).
+    const real = tagWords.map((w, i) => i).filter(i => /^[A-Z]{3,}$/.test(tagWords[i]) && !STOP.has(tagWords[i]));
+    const tagCov = real.length ? real.filter(i => used.has(i)).length / real.length : 0;
+    const itemCov = got / total;
+    // Clearly read words right next to the match that the item doesn't have (BLACK BARREL, LOW SODIUM) mean a different variant.
+    const hitWords = group.filter(w => words(w.text).some((tw) => tokens.some(t => tokScore(t, tw) >= 0.85)));
+    const lh = hitWords.length ? Math.max(...hitWords.map(w => w.y1 - w.y0)) : 0;
+    const near = w => hitWords.some(h => Math.abs((w.y0 + w.y1) / 2 - (h.y0 + h.y1) / 2) < lh * 2.2);
+    const variant = group.filter(w => (w.conf == null || w.conf > 75) && near(w) && words(w.text).some(tw =>
+      /^[A-Z]{4,}$/.test(tw) && /[AEIOUY]/.test(tw) && !STOP.has(tw) && !tokens.some(t => tokScore(t, tw) > 0))).length;
+    // Tags are short ("PROPER TWELVE IRISH WHISKEY"), DoorDash names are long, so the tag side counts more.
+    let score = 0.55 * tagCov + 0.45 * itemCov;
+    if (!brand && tokens.length > 1) return null; // "IRISH WHISKEY" alone could be any bottle
+    score -= Math.min(0.3, variant * 0.1);
+    if (tokens.length > 1) {
+      const pos = t => tagWords.findIndex(tw => tokScore(t, tw) >= 0.85);
+      const a = pos(tokens[0]), b = pos(tokens[1]);
+      if (a >= 0 && b === a + 1) score += 0.15;
+    }
+    const tagSizes = sizesOf(tagWords.join(" "));
+    const sizeHit = sizes.length && tagSizes.some(s => sizes.some(z => Math.abs(z - s) < 0.01));
+    if (sizeHit) score += 0.1;
+    else if (sizes.length && tagSizes.length) score -= 0.15;
     const x0 = Math.min(...group.map(w => w.x0)), y0 = Math.min(...group.map(w => w.y0));
     const x1 = Math.max(...group.map(w => w.x1)), y1 = Math.max(...group.map(w => w.y1));
     return { score, hits, of: tokens.length, sizeHit: !!sizeHit, text: group.map(w => w.text).join(" "), box: [x0, y0, x1, y1] };
+  }
+
+  // Shelf tags carry prices, barcode numbers and unit prices. Find those rows, then return
+  // horizontal strips around them (the product name sits just above the price).
+  function tagBands(ws, W, H) {
+    const isAnchor = w => (w.conf == null || w.conf > 25) &&
+      (/^\$?\d[\d.,]{3,}$/.test(w.text.trim()) || /^\$\d/.test(w.text.trim()) || /^(PER|EA|FL\.?OZ|PERFL)/i.test(w.text.trim()));
+    const ys = ws.filter(isAnchor).map(w => (w.y0 + w.y1) / 2).sort((a, b) => a - b);
+    const groups = [];
+    for (const y of ys) { const g = groups[groups.length - 1]; if (g && y - g[g.length - 1] < H * 0.1) g.push(y); else groups.push([y]); }
+    let bands = groups.map(g => {
+      const yc = g[Math.floor(g.length / 2)];
+      return { y0: Math.max(0, Math.round(yc - H * 0.11)), y1: Math.min(H, Math.round(yc + H * 0.08)), n: g.length };
+    });
+    bands.sort((a, b) => a.y0 - b.y0);
+    const merged = [];
+    for (const b of bands) { const m = merged[merged.length - 1]; if (m && b.y0 <= m.y1) { m.y1 = Math.max(m.y1, b.y1); m.n += b.n; } else merged.push({ ...b }); }
+    return merged.sort((a, b) => b.n - a.n).slice(0, 3).map(b => ({ x0: 0, x1: W, y0: b.y0, y1: b.y1 }));
   }
 
   function find(itemName, ocrWords) {
@@ -181,7 +214,7 @@ const TagMatch = (() => {
     const out = cluster(ws).map(g => scoreGroup(tokens, sizes, g)).filter(r => r && r.score >= 0.45);
     return out.sort((a, b) => b.score - a.score);
   }
-  return { find, itemTokens, sizesOf, tokScore };
+  return { find, itemTokens, sizesOf, tokScore, tagBands };
 })();
 
 const $ = id => document.getElementById(id);
@@ -261,17 +294,47 @@ async function loop() {
       let data; try { data = await recognize(grab, "11"); } catch { await sleep(300); continue; }
       if (!running || paused || nameVal() !== name) continue;
       const words = (data.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox }));
-      const res = TagMatch.find(name, words);
+      // Labels on the bottles don't count. Only read the shelf-tag rows, enlarged so the small print is readable.
+      const bands = TagMatch.tagBands(words, grab.width, grab.height);
+      let tagWords = [];
+      for (const b of bands) {
+        if (!running || paused || nameVal() !== name) break;
+        tagWords = tagWords.concat(await readStrip(b, k));
+      }
+      if (!running || paused || nameVal() !== name) continue;
+      const res = TagMatch.find(name, tagWords);
       const best = res[0];
       if (best && best.score >= 0.7) { found(snap, best, res[1], true); break; }
       if (best && best.score >= 0.5) { hint(best); continue; }
-      const readable = words.filter(w => /[A-Za-z]{3,}/.test(w.text) && w.conf > 40).length;
-      setState("scan", "Scanning", readable < 3 ? "Can't read tags here. Move closer or hold steadier." : "Sweep slowly along the tags. Hold steady for a second on each section.");
+      setState("scan", "Scanning", !bands.length ? "No shelf tags in view. Point at the price tags on the shelf edge." : "Sweep slowly along the tags. Hold steady for a second on each section.");
       clearOverlay();
     }
   } finally { looping = false; }
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const strip = document.createElement("canvas");
+async function readStrip(b, k) {
+  // b is in grab coordinates; k = grab / video scale.
+  const sx = b.x0 / k, sy = b.y0 / k, sw = (b.x1 - b.x0) / k, sh = (b.y1 - b.y0) / k;
+  const up = Math.min(1.5, 2900 / sw);
+  strip.width = Math.round(sw * up); strip.height = Math.round(sh * up);
+  const g = strip.getContext("2d", { willReadFrequently: true });
+  g.drawImage(video, sx, sy, sw, sh, 0, 0, strip.width, strip.height);
+  // Pure black and white. The brown shelf edge and glare confuse the reader otherwise.
+  const img = g.getImageData(0, 0, strip.width, strip.height), px = img.data, hist = new Array(256).fill(0);
+  for (let i = 0; i < px.length; i += 4) { const v = (px[i] * 77 + px[i + 1] * 150 + px[i + 2] * 29) >> 8; px[i] = v; hist[v]++; }
+  const n = px.length / 4; let sum = 0; for (let t = 0; t < 256; t++) sum += t * hist[t];
+  let sb = 0, wb = 0, best = 0, th = 128;
+  for (let t = 0; t < 256; t++) { wb += hist[t]; if (!wb) continue; const wf = n - wb; if (!wf) break; sb += t * hist[t];
+    const v = wb * wf * (sb / wb - (sum - sb) / wf) ** 2; if (v > best) { best = v; th = t; } }
+  for (let i = 0; i < px.length; i += 4) { const v = px[i] > th ? 255 : 0; px[i] = px[i + 1] = px[i + 2] = v; }
+  g.putImageData(img, 0, 0);
+  let data; try { data = await recognize(strip, "11"); } catch { return []; }
+  const f = k / up; // strip pixels -> grab pixels
+  return (data.words || []).map(w => ({ text: w.text, conf: w.confidence,
+    x0: w.bbox.x0 * f + b.x0, x1: w.bbox.x1 * f + b.x0, y0: w.bbox.y0 * f + b.y0, y1: w.bbox.y1 * f + b.y0 }));
+}
+
 
 function hint(best) {
   drawBoxes(null, best, false);
@@ -326,10 +389,19 @@ $("shotInput").onchange = async e => {
     const data = await recognize(c, "3"), full = data.text || "";
     const am = full.match(/\bAISLE\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{0,5})\b/i);
     $("aisle").hidden = !am; if (am) $("aisle").textContent = "Aisle " + am[1].toUpperCase();
-    const lines = (data.lines || []).map(l => ({ t: l.text.replace(/\s+/g, " ").trim(), h: l.bbox.y1 - l.bbox.y0 }))
-      .filter(l => l.t.length >= 6 && l.t.length <= 90 && (l.t.match(/[A-Za-z]{2,}/g) || []).length >= 2
-        && !/\$|\d{1,2}:\d{2}|aisle|substitut|customer|replace|item[s]? \(|qty|quantity|deliver|pick ?up|scan/i.test(l.t))
-      .sort((a, b) => b.h - a.h || b.t.length - a.t.length).slice(0, 5);
+    const all = (data.lines || []).map(l => ({ t: l.text.replace(/\s+/g, " ").trim(), h: l.bbox.y1 - l.bbox.y0 }));
+    const ui = /\$|\d{1,2}:\d{2}|aisle|substitut|customer|replace|item[s]? \(|item details|in stock|unavailable|taken by|qty|quantity|deliver|pick ?up|scan|\//i;
+    const ok = l => l.t.length >= 6 && l.t.length <= 90 && (l.t.match(/[A-Za-z]{2,}/g) || []).length >= 2 && !ui.test(l.t);
+    // Dasher's item screen: the bold title sits right above the "750 ml | $24.14" line. Join its lines.
+    const sizeAt = all.findIndex(l => /\b\d+(\.\d+)?\s?(ml|l|oz|fl ?oz|ct|lb|lbs|g|kg|pk|pack|count)\b/i.test(l.t) && /\$|\|/.test(l.t));
+    let title = [];
+    for (let i = sizeAt - 1; i >= 0 && title.length < 3; i--) {
+      const l = all[i]; if (!ok(l) || (title.length && l.h < title[0].h * 0.75)) break; title.unshift(l);
+    }
+    const sizeTxt = sizeAt >= 0 ? (all[sizeAt].t.match(/\b\d+(\.\d+)?\s?(ml|l|oz|fl ?oz|ct|lb|lbs|g|kg|pk|pack|count)\b/i) || [""])[0] : "";
+    const joined = title.length ? { t: (title.map(l => l.t).join(" ") + (sizeTxt ? " " + sizeTxt : "")).trim(), h: 1e9 } : null;
+    const lines = [joined, ...all.filter(ok).sort((a, b) => b.h - a.h || b.t.length - a.t.length)]
+      .filter(Boolean).filter((l, i, a) => a.findIndex(x => x.t === l.t) === i).slice(0, 5);
     if (lines[0]) { $("itemName").value = lines[0].t; try { localStorage.setItem("ss-item", lines[0].t); } catch {} }
     const picks = $("picks"); picks.innerHTML = "";
     lines.forEach(l => { const b = document.createElement("button"); b.type = "button"; b.className = "pick"; b.textContent = l.t;
