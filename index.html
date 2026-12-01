@@ -45,6 +45,10 @@ input[type=file] { display: none; }
 .start h1 span { background: var(--tag); color: var(--tag-ink); padding: 0 .15em; }
 .start p { color: #b8c4bf; max-width: 34ch; margin: 0 auto 18px; }
 .start .btn { font-size: 1.1rem; padding: 14px 22px; }
+.pic { flex: none; width: 64px; height: 64px; border-radius: 8px; border: 1.5px solid var(--line); background: #f3f5f4 center/contain no-repeat; padding: 0; cursor: zoom-in; }
+.big { position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; padding: 24px; background: #000d; cursor: zoom-out; }
+.big img { max-width: 100%; max-height: 80vh; border-radius: 12px; background: #fff; }
+.big p { margin: 12px 0 0; color: #d9e2de; text-align: center; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -58,6 +62,7 @@ input[type=file] { display: none; }
 <div class="top">
   <div class="card">
     <div class="card-row">
+      <button class="pic" id="pic" type="button" aria-label="Show the item picture bigger" hidden></button>
       <input class="name" id="itemName" type="text" autocomplete="off" placeholder="Item name, e.g. Campbell's Chicken Noodle 10.75 oz" aria-label="Item name">
       <span class="aisle" id="aisle" hidden></span>
     </div>
@@ -78,10 +83,12 @@ input[type=file] { display: none; }
   </div>
 </div>
 
+<div class="big" id="big" hidden><div><img id="bigImg" alt="The item you're looking for"><p>Tap anywhere to close</p></div></div>
+
 <div class="start" id="start">
   <div>
     <h1>Shelf <span>Spotter</span> Live</h1>
-    <p>Type the item or add the order screenshot, then sweep the camera slowly along the shelf tags. Your phone buzzes when it spots the tag.</p>
+    <p>One item at a time. Tap <b>Order screenshot</b> and pick the screenshot of the item from your Dasher order (or type the name). Then hold the phone about a foot from the shelf edge and sweep slowly along the price tags. Your phone buzzes when it finds the tag.</p>
     <button class="btn tag" id="startBtn" type="button">Start camera</button>
     <p class="detail" id="startNote" style="margin-top:14px"></p>
   </div>
@@ -377,6 +384,36 @@ function drawBoxes(snap, best, strong) {
 }
 addEventListener("resize", () => { if (frozen.style.display === "block") clearOverlay(); });
 
+// ---------- Item picture: cut the product photo out of the Dasher screenshot ----------
+function cropProduct(c, ls) {
+  const W = c.width, H = c.height;
+  let y0 = 0, y1 = H, x1 = W;
+  if (H / W > 1.6) { // a phone screenshot of Dasher's item screen
+    const head = ls.find(l => /item details/i.test(l.text));
+    const stock = ls.find(l => /in stock|out of stock|low stock/i.test(l.text));
+    const titleTop = ls.find(l => /\b\d+(\.\d+)?\s?(ml|l|oz|fl ?oz|ct|lb|lbs|g|kg|pk|pack|count)\b/i.test(l.text) && /\$|\|/.test(l.text));
+    y0 = head ? head.bbox.y1 + H * 0.01 : H * 0.11;
+    const below = stock || titleTop;
+    y1 = below ? below.bbox.y0 - H * 0.03 : H * 0.47;
+    x1 = W * 0.62; // the main photo; Dasher shows the shopper photo peeking on the right
+    if (y1 - y0 < H * 0.1) { y0 = 0; y1 = H; x1 = W; }
+  }
+  const o = document.createElement("canvas"), k = Math.min(1, 600 / Math.max(x1, y1 - y0));
+  o.width = Math.round(x1 * k); o.height = Math.round((y1 - y0) * k);
+  o.getContext("2d").drawImage(c, 0, y0, x1, y1 - y0, 0, 0, o.width, o.height);
+  return o.toDataURL("image/jpeg", 0.8);
+}
+function setPic(url) {
+  $("pic").hidden = !url;
+  if (url) { $("pic").style.backgroundImage = `url(${url})`; $("bigImg").src = url; }
+  try { url ? localStorage.setItem("ss-pic", url) : localStorage.removeItem("ss-pic"); } catch {}
+}
+try { const u = localStorage.getItem("ss-pic"); if (u) setPic(u); } catch {}
+$("pic").onclick = () => { $("big").hidden = false; };
+$("big").onclick = () => { $("big").hidden = true; };
+// Typing a different name by hand means the old picture no longer applies.
+$("itemName").addEventListener("input", () => setPic(null));
+
 // ---------- Order screenshot: fill in the name and aisle ----------
 $("shotBtn").onclick = () => $("shotInput").click();
 $("shotInput").onchange = async e => {
@@ -402,6 +439,7 @@ $("shotInput").onchange = async e => {
     const joined = title.length ? { t: (title.map(l => l.t).join(" ") + (sizeTxt ? " " + sizeTxt : "")).trim(), h: 1e9 } : null;
     const lines = [joined, ...all.filter(ok).sort((a, b) => b.h - a.h || b.t.length - a.t.length)]
       .filter(Boolean).filter((l, i, a) => a.findIndex(x => x.t === l.t) === i).slice(0, 5);
+    setPic(cropProduct(c, data.lines || []));
     if (lines[0]) { $("itemName").value = lines[0].t; try { localStorage.setItem("ss-item", lines[0].t); } catch {} }
     const picks = $("picks"); picks.innerHTML = "";
     lines.forEach(l => { const b = document.createElement("button"); b.type = "button"; b.className = "pick"; b.textContent = l.t;
