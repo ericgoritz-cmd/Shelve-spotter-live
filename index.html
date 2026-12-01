@@ -258,7 +258,7 @@ const esc = t => String(t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;"
 const pretty = t => t.replace(/(\d)\s*(?:0Z|02|0z)\b/g, "$1 OZ");
 const nameVal = () => $("itemName").value.trim();
 // Where on the shelf to look first, from the size and price. Stores mostly shelve this way, not always.
-let shotPrice = 0, shotSpirits = false, shotCold = false; // from the order screenshot
+let shotPrice = 0, shotSpirits = false, shotCold = false, shotLoc = null; // from the order screenshot
 const SPIRIT = /VODKA|WHISK|BOURBON|\bRUM\b|TEQUILA|\bGIN\b|BRANDY|COGNAC|SCOTCH|LIQUEUR|MEZCAL|SCHNAPPS/;
 function shelfHint(n) {
   const u = n.toUpperCase().replace(/,/g, "");
@@ -276,6 +276,15 @@ function shelfHint(n) {
     size = "Multipack: usually below the single cans or bottles of the same brand.";
   const lines = [];
   const spirit = shotSpirits || SPIRIT.test(u);
+  if (shotLoc && (shotLoc.bay || shotLoc.shelf)) {
+    const L = shotLoc, parts = [];
+    if (L.aisle) parts.push("Aisle " + L.aisle + (L.side ? ", " + L.side + " side" : ""));
+    if (L.bay) parts.push("Bay " + L.bay + ": the " + ord(L.bay) + " section along the aisle");
+    if (L.shelf) parts.push("Shelf " + L.shelf + ", counting up from the bottom: " + shelfLevel(L.shelf));
+    lines.push(parts.join(". ") + ".");
+    if (shotCold || COLD.test(u)) lines.push("Cooler item: open the door before you sweep. The scanner can't read tags through the glass.");
+    return lines.join("\n");
+  }
   // 1. Section: stores group by type first.
   const kind = (u.match(SPIRIT) || [""])[0];
   if (kind) lines.push("Go to the " + (kind === "WHISK" ? "WHISKEY" : kind.trim()) + " section first.");
@@ -297,10 +306,15 @@ function shelfHint(n) {
   }
   return lines.join("\n");
 }
+const ord = n => n + (["th", "st", "nd", "rd"][(n % 100 >> 3 ^ 1 && n % 10) || 0] || "th");
+function shelfLevel(n) {
+  return n <= 1 ? "the bottom shelf, by your feet" : n === 2 ? "knee height" : n === 3 ? "about waist height"
+    : n === 4 ? "about chest height" : n === 5 ? "eye level" : "the top shelves, reach up";
+}
 const COLD = /CHEESE|CHEDDAR|MOZZARELLA|YOGURT|YOGHURT|\bMILK\b|CREAMER|BUTTER|\bEGGS?\b|FROZEN|ICE CREAM|\bDELI\b|LUNCHMEAT|HOT DOGS?|BACON|SOUR CREAM|COTTAGE|HUMMUS|SALSA FRESCA|ORANGE JUICE|KOMBUCHA/;
 const STORE_BRANDS = /SIGNATURE SELECT|SIGNATURE CAFE|O ORGANICS|OPEN NATURE|LUCERNE|SIMPLE TRUTH|PRIVATE SELECTION|KROGER|GREAT VALUE|GOOD & GATHER|KIRKLAND SIGNATURE|365 BY WHOLE FOODS|MARKET PANTRY|FOOD CLUB|HILL COUNTRY FARE|H-E-B|ESSENTIAL EVERYDAY/;
 let lastHintFor = null;
-setInterval(() => { const n = nameVal() + "|" + shotPrice + shotSpirits + shotCold; if (n === lastHintFor) return; lastHintFor = n;
+setInterval(() => { const n = nameVal() + "|" + shotPrice + shotSpirits + shotCold + JSON.stringify(shotLoc); if (n === lastHintFor) return; lastHintFor = n;
   const h = shelfHint(nameVal()); $("hint").hidden = !h; $("hint").textContent = h; }, 400);
 try { $("itemName").value = localStorage.getItem("ss-item") || ""; } catch {}
 $("itemName").addEventListener("input", () => { try { localStorage.setItem("ss-item", nameVal()); } catch {} });
@@ -459,7 +473,7 @@ try { const u = localStorage.getItem("ss-pic"); if (u) setPic(u); } catch {}
 $("pic").onclick = () => { $("big").hidden = false; };
 $("big").onclick = () => { $("big").hidden = true; };
 // Typing a different name by hand means the old picture no longer applies.
-$("itemName").addEventListener("input", () => { setPic(null); shotPrice = 0; shotSpirits = false; shotCold = false; });
+$("itemName").addEventListener("input", () => { setPic(null); shotPrice = 0; shotSpirits = false; shotCold = false; shotLoc = null; });
 
 // ---------- Order screenshot: fill in the name and aisle ----------
 $("shotBtn").onclick = () => $("shotInput").click();
@@ -491,6 +505,12 @@ $("shotInput").onchange = async e => {
     shotPrice = pm ? parseFloat(pm[1]) : 0;
     shotSpirits = /spirits|liquor|wine\s*\/\s*beer/i.test(full);
     shotCold = /dairy|frozen|refrigerat|deli\b|cooler/i.test(full);
+    // Kroger / Fry's lists give the exact spot: "Aisle 11, Right, Bay 3, Shelf 3".
+    const g = re => (full.match(re) || [])[1];
+    shotLoc = { aisle: g(/\bAISLE\s*[:#]?\s*([A-Z0-9-]{1,5})\b/i), side: (g(/\b(LEFT|RIGHT)\b/i) || "").toLowerCase() || null,
+      bay: +g(/\bBAY\s*[:#]?\s*(\d{1,2})\b/i) || 0, shelf: +g(/\bSHELF\s*[:#]?\s*(\d{1,2})\b/i) || 0 };
+    if (shotLoc.bay || shotLoc.shelf) { $("aisle").hidden = false;
+      $("aisle").textContent = [shotLoc.aisle && "A" + shotLoc.aisle, shotLoc.side && shotLoc.side[0].toUpperCase(), shotLoc.bay && "Bay " + shotLoc.bay, shotLoc.shelf && "Sh " + shotLoc.shelf].filter(Boolean).join(" · "); }
     if (lines[0]) { $("itemName").value = lines[0].t; try { localStorage.setItem("ss-item", lines[0].t); } catch {} }
     const picks = $("picks"); picks.innerHTML = "";
     lines.forEach(l => { const b = document.createElement("button"); b.type = "button"; b.className = "pick"; b.textContent = l.t;
