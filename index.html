@@ -60,6 +60,17 @@ input[type=file] { display: none; }
 .sheet .chip[aria-pressed="true"] { background: var(--tag); border-color: var(--tag); color: var(--tag-ink); }
 .sheet input { font: 16px var(--body); padding: 10px; border-radius: 8px; border: 1.5px solid var(--line); background: #f3f5f4; color: var(--ink); }
 .sheet .note { margin: 0; color: var(--muted); font-size: .85rem; }
+.list { display: grid; gap: 4px; max-height: 34vh; overflow-y: auto; }
+.list-head { display: flex; justify-content: space-between; align-items: center; font-size: .9rem; }
+.linkbtn { background: none; border: 0; color: var(--muted); text-decoration: underline; font: inherit; padding: 6px; min-height: 36px; }
+.row { display: flex; gap: 8px; align-items: center; text-align: left; width: 100%; padding: 6px; border-radius: 8px; border: 1.5px solid var(--line); background: #f8faf9; color: var(--ink); font: 14px var(--body); min-height: 52px; }
+.row img { width: 40px; height: 40px; object-fit: contain; border-radius: 6px; background: #fff; flex: none; }
+.row .rn { flex: 1; line-height: 1.25; }
+.row .rl { display: block; font-size: .8rem; color: var(--muted); font-weight: 700; }
+.row[aria-current="true"] { border-color: var(--tag); background: #fff6d6; }
+.row.done { opacity: .5; }
+.row.done .rn::before { content: "✓ "; color: var(--go); font-weight: 800; }
+.row.out .rn::before { content: "✗ "; color: var(--stop); font-weight: 800; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -88,12 +99,16 @@ input[type=file] { display: none; }
       <input class="branch" id="branch" type="text" autocomplete="off" placeholder="Which one, e.g. Sahuarita" aria-label="Which store location">
     </div>
     <p class="hint" id="hint" hidden></p>
+    <div class="list" id="list" hidden>
+      <div class="list-head"><b id="listTitle">Order</b><button class="linkbtn" id="listClear" type="button">Clear list</button></div>
+      <div id="listRows"></div>
+    </div>
     <div class="card-row">
       <button class="btn" id="shotBtn" type="button">Order screenshot</button>
       <button class="btn" id="torchBtn" type="button" hidden>Light off</button>
     </div>
   </div>
-  <input type="file" id="shotInput" accept="image/*">
+  <input type="file" id="shotInput" accept="image/*" multiple>
 </div>
 
 <div class="bottom">
@@ -149,6 +164,11 @@ input[type=file] { display: none; }
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
 {
+// ---------- Settings ----------
+// The shared team map. Fill these two in after setting up Supabase (see supabase-setup.sql).
+// Both are safe to publish: the database rules only let signed-in shoppers add spots and read one store at a time.
+const CONFIG = { supabaseUrl: "", supabaseKey: "" };
+
 // Shelf-tag matcher: score OCR word clusters against an item name.
 // Shared by the page (inlined) and the node test.
 const TagMatch = (() => {
@@ -196,7 +216,6 @@ const TagMatch = (() => {
   function cluster(ws) {
     const n = ws.length, parent = ws.map((_, i) => i);
     const find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-    const hs = ws.map(w => w.y1 - w.y0).sort((a, b) => a - b);
     for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
       const a = ws[i], b = ws[j], h = Math.max(6, Math.min(a.y1 - a.y0, b.y1 - b.y0));
       const gx = Math.max(0, Math.max(a.x0, b.x0) - Math.min(a.x1, b.x1));
@@ -307,6 +326,7 @@ function setState(kind, title, detailHtml) {
 const esc = t => String(t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pretty = t => t.replace(/(\d)\s*(?:0Z|02|0z)\b/g, "$1 OZ");
 const nameVal = () => $("itemName").value.trim();
+// ---------- Shelf hints ----------
 // Where on the shelf to look first, from the size and price. Stores mostly shelve this way, not always.
 let shotPrice = 0, shotSpirits = false, shotCold = false, shotLoc = null; // from the order screenshot
 const SPIRIT = /VODKA|WHISK|BOURBON|\bRUM\b|TEQUILA|\bGIN\b|BRANDY|COGNAC|SCOTCH|LIQUEUR|MEZCAL|SCHNAPPS/;
@@ -423,13 +443,13 @@ function learnedHint(n) {
 function chainHint(n) {
   const kind = KIND[$("store").value]; if (!kind) return "";
   const where = LAYOUT[kind][catOf(n.toUpperCase())];
-  return where ? "At " + $("store").value + ", this is usually in " + where + "." : "";
+  return where ? "At " + $("store").value + ": " + where.charAt(0).toUpperCase() + where.slice(1) + "." : "";
 }
 try { $("store").value = localStorage.getItem("ss-store") || ""; $("branch").value = localStorage.getItem("ss-branch") || ""; } catch {}
 $("store").onchange = () => { try { localStorage.setItem("ss-store", $("store").value); } catch {} lastHintFor = null; };
 $("branch").oninput = () => { try { localStorage.setItem("ss-branch", $("branch").value); } catch {} lastHintFor = null; };
 
-// Save-spot sheet
+// ---------- Save spot ----------
 const ZONES = ["Front", "Middle aisle", "Back wall", "Side wall", "End cap", "Cooler", "Freezer", "By registers", "Behind counter"];
 const LEVELS = ["Top", "Middle", "Low"];
 // Fry's/Kroger shelf numbers count up from the bottom: 1-2 low, 3-4 middle, 5+ top.
@@ -465,6 +485,7 @@ function saveSpot(status, preset) {
   // A new find replaces your old spot and any out-of-stock mark for it; an out-of-stock mark keeps the found spot.
   const m = loadMap().filter(x => !(x.store === e.store && sameItem(x.item, n) && (status === "found" || x.status === "out"))); m.push(e);
   const ok = saveMap(m); $("sheet").hidden = true; lastHintFor = null;
+  if (ok) markCurrent(status);
   const rec = { e, prevMap, sharedId: null, shared: false }; if (preset) { lastAuto = rec; return ok; }
   shareSpot(rec);
   if (!ok) setState("stop", "Couldn't save", "This browser blocked saving. Try regular Chrome, not incognito.");
@@ -505,9 +526,6 @@ $("exportBtn").onclick = () => {
 };
 
 // ---------- Shared map (Supabase) ----------
-// Fill these two in after setting up Supabase (see supabase-setup.sql). Both are safe to publish:
-// the database rules only let signed-in shoppers add spots and read one store at a time.
-const CONFIG = { supabaseUrl: "", supabaseKey: "" };
 let sb = null, sbUser = null; const teamCache = {};
 const itemKey = n => TagMatch.itemTokens(n).slice(0, 6).join(" ");
 function teamUI() {
@@ -560,6 +578,8 @@ function teamHint(n) {
   return outLine ? outLine + "\n" + t : t;
 }
 
+// ---------- Hint box ----------
+// Rebuilt whenever the item, store, screenshot details or map change.
 let lastHintFor = null;
 setInterval(() => { fetchTeam(storeKey()); const tc = teamCache[storeKey()];
   const n = nameVal() + "|" + shotPrice + shotSpirits + shotCold + JSON.stringify(shotLoc) + storeKey() + loadMap().length + (tc ? tc.at : 0) + !!sbUser; if (n === lastHintFor) return; lastHintFor = n;
@@ -600,11 +620,13 @@ $("torchBtn").onclick = async () => {
 $("pauseBtn").onclick = () => { paused = !paused; $("pauseBtn").textContent = paused ? "Resume" : "Pause"; if (!paused) loop(); else setState("", "Paused", "Tap Resume to keep scanning."); };
 $("undoBtn").onclick = async () => {
   if (!lastAuto) return; const r = lastAuto; lastAuto = null; $("undoBtn").hidden = true; $("levelRow").hidden = true; r.shared = true;
-  saveMap(r.prevMap); lastHintFor = null;
+  saveMap(r.prevMap); lastHintFor = null; markCurrent("");
   if (sb && sbUser && r.sharedId) { await sb.from("spots").delete().eq("id", r.sharedId); delete teamCache[r.e.store]; fetchTeam(r.e.store); }
   setState("", "Save undone", "That spot wasn't kept. Keep scanning to find the right tag.");
 };
-$("resumeBtn").onclick = () => { finishAuto(""); $("undoBtn").hidden = true; frozen.style.display = "none"; clearOverlay(); $("resumeBtn").hidden = true; $("pauseBtn").hidden = false; paused = false; loop(); };
+$("resumeBtn").onclick = () => {
+  finishAuto(""); $("undoBtn").hidden = true;
+  if (order.length && order[current] && order[current].status && sameItem(order[current].name, nameVal())) { $("resumeBtn").textContent = "Keep scanning"; if (nextItem()) return; } frozen.style.display = "none"; clearOverlay(); $("resumeBtn").hidden = true; $("pauseBtn").hidden = false; paused = false; loop(); };
 
 // ---------- Scan loop: read a frame, match, repeat ----------
 let looping = false;
@@ -688,7 +710,10 @@ function found(snap, best, second, strong) {
     else if (ok) { msg += " <b>Spot saved. Which shelf: top, middle or low?</b>"; $("levelRow").hidden = false; }
     $("undoBtn").hidden = !ok;
   } else if (!storeKey()) msg += " Pick the store at the top and finds will save themselves.";
+  markCurrent("found"); // ticks it off the order list, saved or not
+  const more = order.some(it => !it.status);
   setState("go", "Found it", msg);
+  $("resumeBtn").textContent = more ? "Next item" : "Keep scanning";
   $("pauseBtn").hidden = true; $("resumeBtn").hidden = false;
 }
 const q = t => "<q>" + esc(pretty(t)) + "</q>";
@@ -749,53 +774,150 @@ $("big").onclick = () => { $("big").hidden = true; };
 // Typing a different name by hand means the old picture no longer applies.
 $("itemName").addEventListener("input", () => { finishAuto(""); setPic(null); shotPrice = 0; shotSpirits = false; shotCold = false; shotLoc = null; });
 
-// ---------- Order screenshot: fill in the name and aisle ----------
+// ---------- Order screenshots ----------
+// Two Dasher screens are understood: one item's details, or the "To shop" list of the whole order.
+// The list becomes a checklist; tapping an item sets it up for scanning.
+const SIZE_RE = /\b\d+(\.\d+)?\s?(ml|l|oz|fl ?oz|ct|lb|lbs|g|kg|pk|pack|count)\b/i;
+const cleanName = t => t.replace(/\s+/g, " ").replace(/(\d)0z\b/gi, "$1 oz").replace(/(\d)oz\b/gi, "$1 oz").replace(/\bfloz\b/gi, "fl oz")
+  .replace(/\(\s+/g, "(").replace(/\s+\)/g, ")").trim();
+async function readImage(file) {
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+  const c = document.createElement("canvas"), k = Math.min(1, 1400 / Math.max(img.width, img.height));
+  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  const data = await recognize(c, "3");
+  return { c, data, full: data.text || "", lines: (data.lines || []).map(l => ({ t: l.text.replace(/\s+/g, " ").trim(), h: l.bbox.y1 - l.bbox.y0, b: l.bbox, conf: l.confidence })) };
+}
+function parseLoc(text) {
+  const g = re => (text.match(re) || [])[1];
+  return { aisle: g(/\bAISLE\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{0,4})\b/i) || null, side: (g(/\b(LEFT|RIGHT)\b/i) || "").toLowerCase() || null,
+    bay: +g(/\bBAY\s*[:#]?\s*(\d{1,2})\b/i) || 0, shelf: +g(/\bSHELF\s*[:#]?\s*(\d{1,2})\b/i) || 0 };
+}
+const isColdText = t => /dairy|frozen|freezer|fridge|refrigerat|deli\b|cooler/i.test(t);
+const SECTION_RE = /^(aisle\s*\w+.*|.*\b(fridge|freezer|cooler|wall|dairy|produce|bakery|deli|meat|seafood|frozen|front|registers?|checkout|beverages?|liquor|spirits|wine|beer|floral|pharmacy|endcap|end cap)\b.*)$/i;
+
+// The order list: section headers on the left ("Meat Fridge", "Aisle 1 | LEFT"), item titles to the right of each photo, then the price.
+function parseOrderList(r) {
+  const W = r.c.width, H = r.c.height, items = [];
+  let section = "", cur = null;
+  const close = () => { if (cur && cur.title.length && (cur.price || cur.title.length >= 2)) items.push(cur); cur = null; };
+  for (const l of [...r.lines].sort((a, b) => a.b.y0 - b.b.y0)) {
+    if (!l.t || l.conf < 50) continue;
+    const x = l.b.x0 / W;
+    if (x < 0.15 && SECTION_RE.test(l.t) && !/^\$/.test(l.t)) { close(); section = l.t.replace(/aisle\s*(\w)/i, "Aisle $1"); continue; }
+    if (x < 0.28 || x > 0.6) continue;
+    if (/^\$\s?\d/.test(l.t)) { if (cur) { cur.price = parseFloat(l.t.replace(/[^\d.]/g, "")) || 0; cur.y1 = l.b.y1; close(); } continue; }
+    if (/^\d+\s*[x×]$/i.test(l.t) || (l.t.match(/[A-Za-z]/g) || []).length < 3) continue; // quantity, or junk like the phone's nav bar
+    if (!cur) cur = { title: [], price: 0, section, y0: l.b.y0, y1: l.b.y1 };
+    cur.title.push(l.t); cur.y1 = l.b.y1;
+  }
+  close();
+  return items.map(it => {
+    const o = document.createElement("canvas"), y0 = Math.max(0, it.y0 - H * 0.02), y1 = Math.min(H, it.y0 + H * 0.13), x0 = W * 0.07, x1 = W * 0.38;
+    o.width = Math.round(x1 - x0); o.height = Math.round(y1 - y0);
+    o.getContext("2d").drawImage(r.c, x0, y0, x1 - x0, y1 - y0, 0, 0, o.width, o.height);
+    const loc = parseLoc(it.section);
+    return { name: cleanName(it.title.join(" ")), price: it.price, section: it.section, loc, cold: isColdText(it.section),
+      spirits: SPIRIT.test(it.title.join(" ").toUpperCase()), pic: o.toDataURL("image/jpeg", 0.75), status: "" };
+  });
+}
+const isOrderList = r => /to shop\s*\(\d+\)/i.test(r.full) || r.lines.filter(l => l.b.x0 / r.c.width < 0.15 && SECTION_RE.test(l.t)).length >= 2;
+
+// One item's details screen: the bold title sits right above the "750 ml | $24.14" line.
+function parseItemScreen(r) {
+  const ui = /\$|\d{1,2}:\d{2}|aisle|substitut|customer|replace|item[s]? \(|item details|in stock|unavailable|taken by|qty|quantity|deliver|pick ?up|scan|\//i;
+  const ok = l => l.t.length >= 6 && l.t.length <= 90 && (l.t.match(/[A-Za-z]{2,}/g) || []).length >= 2 && !ui.test(l.t);
+  const sizeAt = r.lines.findIndex(l => SIZE_RE.test(l.t) && /\$|\|/.test(l.t));
+  const title = [];
+  for (let i = sizeAt - 1; i >= 0 && title.length < 3; i--) { const l = r.lines[i]; if (!ok(l) || (title.length && l.h < title[0].h * 0.75)) break; title.unshift(l); }
+  const sizeTxt = sizeAt >= 0 ? (r.lines[sizeAt].t.match(SIZE_RE) || [""])[0] : "";
+  const best = title.length ? cleanName(title.map(l => l.t).join(" ") + (sizeTxt ? " " + sizeTxt : "")) : "";
+  const options = [best, ...r.lines.filter(ok).sort((a, b) => b.h - a.h || b.t.length - a.t.length).map(l => cleanName(l.t))]
+    .filter(Boolean).filter((t, i, a) => a.indexOf(t) === i).slice(0, 5);
+  const pm = sizeAt >= 0 ? r.lines[sizeAt].t.match(/\$\s?(\d+(?:\.\d{2})?)/) : null;
+  return { name: options[0] || "", options, price: pm ? parseFloat(pm[1]) : 0, loc: parseLoc(r.full),
+    cold: isColdText(r.full), spirits: /spirits|liquor|wine\s*\/\s*beer/i.test(r.full), pic: cropProduct(r.c, r.data.lines || []) };
+}
+
+// Set one item up for scanning: name, picture, price, where it is.
+function useItem(it) {
+  finishAuto("");
+  $("itemName").value = it.name; try { localStorage.setItem("ss-item", it.name); } catch {}
+  setPic(it.pic || null);
+  shotPrice = it.price || 0; shotSpirits = !!it.spirits; shotCold = !!it.cold; shotLoc = it.loc || null;
+  const L = shotLoc || {};
+  const chip = [L.aisle && "Aisle " + L.aisle, L.side, L.bay && "Bay " + L.bay, L.shelf && "Shelf " + L.shelf].filter(Boolean).join(" · ") || it.section || "";
+  $("aisle").hidden = !chip; $("aisle").textContent = chip;
+  lastHintFor = null;
+}
+
+// The checklist
+let order = [], current = -1;
+try { order = JSON.parse(localStorage.getItem("ss-list") || "[]"); current = +(localStorage.getItem("ss-cur") || -1); } catch {}
+const saveOrder = () => { try { localStorage.setItem("ss-list", JSON.stringify(order)); localStorage.setItem("ss-cur", String(current)); } catch {} };
+function drawList() {
+  $("list").hidden = !order.length; if (!order.length) return;
+  const left = order.filter(it => !it.status).length;
+  $("listTitle").textContent = left ? "Order: " + left + " of " + order.length + " left" : "Order done: all " + order.length + " items";
+  const rows = $("listRows"); rows.innerHTML = "";
+  order.forEach((it, i) => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "row" + (it.status === "found" ? " done" : it.status === "out" ? " out" : "");
+    b.setAttribute("aria-current", String(i === current));
+    b.innerHTML = (it.pic ? '<img alt="">' : "") + '<span class="rn"></span>';
+    if (it.pic) b.querySelector("img").src = it.pic;
+    const rn = b.querySelector(".rn"); rn.textContent = it.name;
+    const loc = document.createElement("span"); loc.className = "rl"; loc.textContent = [it.section, it.price ? "$" + it.price.toFixed(2) : ""].filter(Boolean).join(" · "); rn.appendChild(loc);
+    b.onclick = () => selectItem(i); rows.appendChild(b);
+  });
+  const cur = rows.children[current]; if (cur) cur.scrollIntoView({ block: "nearest" });
+}
+function selectItem(i) { current = i; saveOrder(); useItem(order[i]); drawList(); if (paused && !$("resumeBtn").hidden) $("resumeBtn").click(); }
+function markCurrent(status) {
+  if (current < 0 || !order[current] || !sameItem(order[current].name, nameVal())) return;
+  order[current].status = status; saveOrder(); drawList();
+}
+function nextItem() {
+  const n = order.findIndex((it, i) => i > current && !it.status), first = order.findIndex(it => !it.status);
+  const i = n >= 0 ? n : first; if (i >= 0) { selectItem(i); return true; }
+  return false;
+}
+$("listClear").onclick = () => { if (!confirm("Clear this order list?")) return; order = []; current = -1; saveOrder(); drawList(); };
+drawList();
+// Reloaded mid-shop? Bring back the item you were on, with its picture and aisle.
+if (order[current] && sameItem(order[current].name, nameVal())) useItem(order[current]);
+
 $("shotBtn").onclick = () => $("shotInput").click();
 $("shotInput").onchange = async e => {
-  const f = e.target.files[0]; if (!f || !ocr) return; e.target.value = "";
+  const files = [...e.target.files]; e.target.value = ""; if (!files.length || !ocr) return;
   $("shotBtn").textContent = "Reading…";
-  try {
-    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(f); });
-    const c = document.createElement("canvas"), k = Math.min(1, 1400 / Math.max(img.width, img.height));
-    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-    const data = await recognize(c, "3"), full = data.text || "";
-    const am = full.match(/\bAISLE\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{0,5})\b/i);
-    $("aisle").hidden = !am; if (am) $("aisle").textContent = "Aisle " + am[1].toUpperCase();
-    const all = (data.lines || []).map(l => ({ t: l.text.replace(/\s+/g, " ").trim(), h: l.bbox.y1 - l.bbox.y0 }));
-    const ui = /\$|\d{1,2}:\d{2}|aisle|substitut|customer|replace|item[s]? \(|item details|in stock|unavailable|taken by|qty|quantity|deliver|pick ?up|scan|\//i;
-    const ok = l => l.t.length >= 6 && l.t.length <= 90 && (l.t.match(/[A-Za-z]{2,}/g) || []).length >= 2 && !ui.test(l.t);
-    // Dasher's item screen: the bold title sits right above the "750 ml | $24.14" line. Join its lines.
-    const sizeAt = all.findIndex(l => /\b\d+(\.\d+)?\s?(ml|l|oz|fl ?oz|ct|lb|lbs|g|kg|pk|pack|count)\b/i.test(l.t) && /\$|\|/.test(l.t));
-    let title = [];
-    for (let i = sizeAt - 1; i >= 0 && title.length < 3; i--) {
-      const l = all[i]; if (!ok(l) || (title.length && l.h < title[0].h * 0.75)) break; title.unshift(l);
-    }
-    const sizeTxt = sizeAt >= 0 ? (all[sizeAt].t.match(/\b\d+(\.\d+)?\s?(ml|l|oz|fl ?oz|ct|lb|lbs|g|kg|pk|pack|count)\b/i) || [""])[0] : "";
-    const joined = title.length ? { t: (title.map(l => l.t).join(" ") + (sizeTxt ? " " + sizeTxt : "")).trim(), h: 1e9 } : null;
-    const lines = [joined, ...all.filter(ok).sort((a, b) => b.h - a.h || b.t.length - a.t.length)]
-      .filter(Boolean).filter((l, i, a) => a.findIndex(x => x.t === l.t) === i).slice(0, 5);
-    setPic(cropProduct(c, data.lines || []));
-    const pm = sizeAt >= 0 ? all[sizeAt].t.match(/\$\s?(\d+(?:\.\d{2})?)/) : null;
-    shotPrice = pm ? parseFloat(pm[1]) : 0;
-    shotSpirits = /spirits|liquor|wine\s*\/\s*beer/i.test(full);
-    shotCold = /dairy|frozen|refrigerat|deli\b|cooler/i.test(full);
-    // Kroger / Fry's lists give the exact spot: "Aisle 11, Right, Bay 3, Shelf 3".
-    const g = re => (full.match(re) || [])[1];
-    shotLoc = { aisle: g(/\bAISLE\s*[:#]?\s*([A-Z0-9-]{1,5})\b/i), side: (g(/\b(LEFT|RIGHT)\b/i) || "").toLowerCase() || null,
-      bay: +g(/\bBAY\s*[:#]?\s*(\d{1,2})\b/i) || 0, shelf: +g(/\bSHELF\s*[:#]?\s*(\d{1,2})\b/i) || 0 };
-    if (shotLoc.bay || shotLoc.shelf) { $("aisle").hidden = false;
-      $("aisle").textContent = [shotLoc.aisle && "A" + shotLoc.aisle, shotLoc.side && shotLoc.side[0].toUpperCase(), shotLoc.bay && "Bay " + shotLoc.bay, shotLoc.shelf && "Sh " + shotLoc.shelf].filter(Boolean).join(" · "); }
-    if (lines[0]) { $("itemName").value = lines[0].t; try { localStorage.setItem("ss-item", lines[0].t); } catch {} }
-    const picks = $("picks"); picks.innerHTML = "";
-    lines.forEach(l => { const b = document.createElement("button"); b.type = "button"; b.className = "pick"; b.textContent = l.t;
-      b.onclick = () => { $("itemName").value = l.t; try { localStorage.setItem("ss-item", l.t); } catch {} }; picks.appendChild(b); });
-    picks.hidden = lines.length < 2;
-    if (!lines.length) setState("", "Type the name", "Couldn't read a name from that screenshot.");
-  } catch { setState("", "Type the name", "Couldn't read that screenshot."); }
+  let added = 0, single = null;
+  for (const f of files) {
+    try {
+      const r = await readImage(f);
+      if (isOrderList(r)) {
+        // Screenshots of a long list overlap when you scroll: skip items already on it.
+        for (const it of parseOrderList(r)) {
+          const have = order.find(o => sameItem(o.name, it.name));
+          if (!have) { order.push(it); added++; }
+          else if (!have.price && it.price) Object.assign(have, { name: it.name, price: it.price, pic: it.pic }); // was cut off at the bottom of the last screenshot
+        }
+      } else single = parseItemScreen(r);
+    } catch {}
+  }
   $("shotBtn").textContent = "Order screenshot";
+  if (added) {
+    saveOrder(); if (current < 0 || !order[current] || order[current].status) nextItem(); else drawList();
+    setState("", added + " item" + (added > 1 ? "s" : "") + " added", "Tap an item in the list, or start with the one marked. More items below? Scroll the order and add another screenshot.");
+  } else if (single && single.name) {
+    useItem(single);
+    const picks = $("picks"); picks.innerHTML = "";
+    single.options.forEach(t => { const b = document.createElement("button"); b.type = "button"; b.className = "pick"; b.textContent = t;
+      b.onclick = () => { $("itemName").value = t; try { localStorage.setItem("ss-item", t); } catch {} }; picks.appendChild(b); });
+    picks.hidden = single.options.length < 2;
+  } else setState("", "Type the name", "Couldn't read that screenshot. Try the item's own screen or the To shop list.");
   if (paused && $("resumeBtn").hidden === false) $("resumeBtn").click();
 };
 }
+</script>}
 </script>
 </body>
 </html>
