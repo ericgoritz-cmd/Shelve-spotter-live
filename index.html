@@ -50,6 +50,16 @@ input[type=file] { display: none; }
 .big img { max-width: 100%; max-height: 80vh; border-radius: 12px; background: #fff; }
 .big p { margin: 12px 0 0; color: #d9e2de; text-align: center; }
 .hint { white-space: pre-line; margin: 0; font-size: .9rem; color: var(--ink); background: #fff6d6; border-left: 4px solid var(--tag); padding: 6px 8px; border-radius: 4px; }
+.store { font: 700 .9rem var(--body); padding: 8px; border-radius: 8px; border: 1.5px solid var(--line); background: #f3f5f4; color: var(--ink); min-height: 40px; }
+.branch { flex: 1; font: 15px var(--body); padding: 8px; border-radius: 8px; border: 1.5px solid var(--line); background: #f3f5f4; color: var(--ink); min-height: 40px; }
+.sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; background: var(--paper); color: var(--ink); border-radius: 16px 16px 0 0; padding: 16px 14px max(16px, env(safe-area-inset-bottom)); display: grid; gap: 10px; box-shadow: 0 -6px 24px #0008; max-height: 85vh; overflow-y: auto; }
+.sheet h2 { margin: 0; font: 800 1.2rem var(--display); font-stretch: 85%; text-transform: uppercase; }
+.sheet label { font-weight: 700; font-size: .9rem; }
+.sheet .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sheet .chip { font: 700 .9rem var(--body); padding: 8px 12px; border-radius: 999px; border: 1.5px solid var(--line); background: #eef2f0; color: var(--ink); min-height: 40px; }
+.sheet .chip[aria-pressed="true"] { background: var(--tag); border-color: var(--tag); color: var(--tag-ink); }
+.sheet input { font: 16px var(--body); padding: 10px; border-radius: 8px; border: 1.5px solid var(--line); background: #f3f5f4; color: var(--ink); }
+.sheet .note { margin: 0; color: var(--muted); font-size: .85rem; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -68,6 +78,15 @@ input[type=file] { display: none; }
       <span class="aisle" id="aisle" hidden></span>
     </div>
     <div class="picks" id="picks" hidden></div>
+    <div class="card-row">
+      <select class="store" id="store" aria-label="Which store chain">
+        <option value="">Store?</option>
+        <option>Fry's / Kroger</option><option>Safeway / Albertsons</option><option>Bashas'</option>
+        <option>Walmart</option><option>Target</option><option>Dollar General</option><option>Dollar Tree</option>
+        <option>Family Dollar</option><option>Walgreens</option><option>CVS</option><option>Circle K / gas station</option><option>Other</option>
+      </select>
+      <input class="branch" id="branch" type="text" autocomplete="off" placeholder="Which one, e.g. Sahuarita" aria-label="Which store location">
+    </div>
     <p class="hint" id="hint" hidden></p>
     <div class="card-row">
       <button class="btn" id="shotBtn" type="button">Order screenshot</button>
@@ -82,7 +101,23 @@ input[type=file] { display: none; }
   <div class="ctrls">
     <button class="btn tag" id="resumeBtn" type="button" hidden>Keep scanning</button>
     <button class="btn" id="pauseBtn" type="button" hidden>Pause</button>
+    <button class="btn" id="saveBtn" type="button">Save spot</button>
   </div>
+</div>
+
+<div class="sheet" id="sheet" role="dialog" aria-label="Save where you found it" hidden>
+  <h2>Where was it?</h2>
+  <p class="note" id="sheetFor"></p>
+  <label for="spAisle">Aisle</label>
+  <input id="spAisle" type="text" autocomplete="off" placeholder="e.g. 11, or leave blank">
+  <label>Part of the store</label>
+  <div class="chips" id="spZone"></div>
+  <label>How high</label>
+  <div class="chips" id="spLevel"></div>
+  <label for="spNote">Note (optional)</label>
+  <input id="spNote" type="text" autocomplete="off" placeholder="e.g. behind the Kraft Singles, left of the Velveeta">
+  <div class="ctrls"><button class="btn" id="spCancel" type="button">Cancel</button><button class="btn tag" id="spSave" type="button">Save</button></div>
+  <p class="note"><span id="mapCount"></span> <button class="btn" id="exportBtn" type="button" style="min-height:36px;padding:6px 10px">Export my map</button></p>
 </div>
 
 <div class="big" id="big" hidden><div><img id="bigImg" alt="The item you're looking for"><p>Tap anywhere to close</p></div></div>
@@ -272,7 +307,7 @@ function shelfHint(n) {
     size = "Mini size: often on a separate small-bottle shelf, near the register or behind the counter.";
   else if (litres >= 0.9 && litres < 1.5)
     size = "Liter size: usually just below the 750 ml bottles of the same brand.";
-  else if (count >= 6 || /VARIETY PACK|MULTIPACK|MULTI-PACK/.test(u))
+  else if ((count >= 6 && /SODA|COLA|ENERGY|WATER|BEER|SELTZER|JUICE|CANS?\b|BOTTLES\b|PACK\b|PK\b/.test(u)) || /VARIETY PACK|MULTIPACK|MULTI-PACK/.test(u))
     size = "Multipack: usually below the single cans or bottles of the same brand.";
   const lines = [];
   const spirit = shotSpirits || SPIRIT.test(u);
@@ -313,9 +348,112 @@ function shelfLevel(n) {
 }
 const COLD = /CHEESE|CHEDDAR|MOZZARELLA|YOGURT|YOGHURT|\bMILK\b|CREAMER|BUTTER|\bEGGS?\b|FROZEN|ICE CREAM|\bDELI\b|LUNCHMEAT|HOT DOGS?|BACON|SOUR CREAM|COTTAGE|HUMMUS|SALSA FRESCA|ORANGE JUICE|KOMBUCHA/;
 const STORE_BRANDS = /SIGNATURE SELECT|SIGNATURE CAFE|O ORGANICS|OPEN NATURE|LUCERNE|SIMPLE TRUTH|PRIVATE SELECTION|KROGER|GREAT VALUE|GOOD & GATHER|KIRKLAND SIGNATURE|365 BY WHOLE FOODS|MARKET PANTRY|FOOD CLUB|HILL COUNTRY FARE|H-E-B|ESSENTIAL EVERYDAY/;
+// ---------- Store maps ----------
+// 1) Typical layout per kind of store (a starting guess). 2) A map learned from your own shops (the real data).
+const CATS = [
+  ["frozen", /FROZEN|ICE CREAM|POPSICLE|PIZZA ROLLS|TOTINO|HOT POCKET/],
+  ["dairy", /CHEESE(?!\s*(?:IT|-IT|NIPS|PUFFS|BALLS|CRACKERS))|CHEDDAR|MOZZARELLA|YOGURT|YOGHURT|\bMILK\b|CREAMER|BUTTER\b|\bEGGS?\b|SOUR CREAM|COTTAGE|LUNCHMEAT|HOT DOGS?|BACON|DELI/],
+  ["liquor", SPIRIT],
+  ["beer", /\bBEER\b|LAGER|\bIPA\b|HARD SELTZER|WHITE CLAW|TRULY|\bWINE\b|CABERNET|CHARDONNAY|MERLOT|PINOT|MOSCATO/],
+  ["drinks", /SODA|COLA|PEPSI|SPRITE|DR\.? PEPPER|MOUNTAIN DEW|ENERGY|MONSTER|RED ?BULL|ROCKSTAR|CELSIUS|GATORADE|POWERADE|BODYARMOR|\bWATER\b|JUICE|TEA\b|COFFEE DRINK/],
+  ["snacks", /CHIPS|DORITOS|LAY'?S|CHEETOS|FRITOS|PRINGLES|CANDY|CHOCOLATE|M&M|SNICKERS|REESE|SKITTLES|\bGUM\b|COOKIES|OREO|CRACKERS|CHEEZ-?IT|GOLDFISH|POPCORN|JERKY|NUTS\b/],
+  ["bread", /BREAD|\bBUNS\b|TORTILLA|BAGEL|ENGLISH MUFFIN/],
+  ["produce", /BANANA|\bAPPLES?\b|LETTUCE|ONION|POTATO(?!\s*CHIPS)|AVOCADO|\bLIMES?\b|\bLEMONS?\b|BERRIES|STRAWBERR|GRAPES|CILANTRO|CUCUMBER|PEPPERS?\b/],
+  ["meat", /CHICKEN BREAST|CHICKEN THIGH|GROUND BEEF|GROUND TURKEY|STEAK|PORK CHOP|ROAST\b/],
+  ["paper", /PAPER TOWEL|TOILET PAPER|BATH TISSUE|FACIAL TISSUE|NAPKIN|TRASH BAG|GARBAGE BAG|FOIL|PLASTIC WRAP|PAPER PLATE/],
+  ["cleaning", /DETERGENT|BLEACH|CLEANER|DISH SOAP|SPONGE|LYSOL|CLOROX|\bTIDE\b|DAWN\b|SWIFFER/],
+  ["health", /SHAMPOO|CONDITIONER|TOOTHPASTE|TOOTHBRUSH|DEODORANT|LOTION|ADVIL|TYLENOL|IBUPROFEN|ACETAMINOPHEN|VITAMIN|BANDAGE|BAND-AID|RAZOR|BODY WASH/],
+  ["baby", /DIAPER|BABY WIPES|\bWIPES\b|FORMULA/],
+  ["pet", /DOG FOOD|CAT FOOD|CAT LITTER|DOG TREATS|PURINA|PEDIGREE/],
+];
+const catOf = u => (CATS.find(([, re]) => re.test(u)) || [""])[0];
+const KIND = { "Fry's / Kroger": "grocery", "Safeway / Albertsons": "grocery", "Bashas'": "grocery", "Walmart": "grocery", "Target": "grocery",
+  "Dollar General": "dollar", "Dollar Tree": "dollar", "Family Dollar": "dollar", "Walgreens": "pharmacy", "CVS": "pharmacy", "Circle K / gas station": "gas" };
+const LAYOUT = {
+  grocery: { frozen: "frozen aisles", dairy: "dairy coolers, usually along the back wall", liquor: "the liquor aisle", beer: "beer and wine coolers, usually along a side or back wall",
+    drinks: "the soda and water aisle (single cold bottles are in coolers by the registers)", snacks: "the chips and snack aisle (candy and gum are also at the registers)",
+    bread: "the bread aisle, often near the bakery", produce: "produce, usually near the entrance", meat: "the meat cases, usually along the back wall",
+    paper: "the paper goods aisle", cleaning: "the cleaning aisle", health: "health and beauty, often near the pharmacy", baby: "the baby aisle", pet: "the pet aisle" },
+  dollar: { frozen: "the coolers and freezers along the back wall", dairy: "the coolers along the back wall", beer: "the coolers along the back wall",
+    drinks: "cold drinks in the back-wall coolers; warm multipacks on an aisle", snacks: "near the registers, plus a snack aisle", bread: "a bread rack, often near the coolers",
+    paper: "the paper goods aisle, often big packs low", cleaning: "the cleaning aisle", health: "health and beauty aisle", baby: "the baby aisle", pet: "the pet aisle" },
+  pharmacy: { dairy: "the coolers along the back or side wall", frozen: "the freezer by the coolers", beer: "the coolers along the back or side wall",
+    drinks: "the coolers along the back or side wall", snacks: "near the registers and a snack aisle", health: "the main aisles (some medicine is behind the pharmacy counter)",
+    baby: "the baby aisle", paper: "the household aisle", cleaning: "the household aisle" },
+  gas: { dairy: "the coolers along the back wall", beer: "the beer cave or back-wall coolers", drinks: "the coolers along the back wall", frozen: "the freezer near the coolers",
+    snacks: "the center aisles; candy at the register", liquor: "behind the counter" },
+};
+const storeKey = () => { const c = $("store").value; return c ? c + " | " + $("branch").value.trim().toLowerCase() : ""; };
+const loadMap = () => { try { return JSON.parse(localStorage.getItem("ss-map") || "[]"); } catch { return []; } };
+const saveMap = m => { try { localStorage.setItem("ss-map", JSON.stringify(m)); return true; } catch { return false; } };
+function sameItem(a, b) {
+  const A = TagMatch.itemTokens(a), B = TagMatch.itemTokens(b);
+  if (!A.length || !B.length || A[0] !== B[0]) return false;
+  const inter = A.filter(t => B.includes(t)).length;
+  return inter / Math.min(A.length, B.length) >= 0.8;
+}
+const spotText = e => [e.aisle && "Aisle " + e.aisle, e.zone, e.level && e.level.toLowerCase() + " shelf", e.note].filter(Boolean).join(", ");
+function learnedHint(n) {
+  const key = storeKey(); if (!key) return "";
+  const m = loadMap().filter(e => e.store === key);
+  const hit = m.filter(e => sameItem(n, e.item)).sort((a, b) => b.at - a.at)[0];
+  if (hit) return "You found this here on " + new Date(hit.at).toLocaleDateString() + ": " + spotText(hit) + ".";
+  const cat = catOf(n.toUpperCase());
+  const near = cat && m.filter(e => e.cat === cat).sort((a, b) => b.at - a.at)[0];
+  if (near) return "Similar item found here before (" + near.item.split(/\s+/).slice(0, 4).join(" ") + "): " + spotText(near) + ".";
+  return "";
+}
+function chainHint(n) {
+  const kind = KIND[$("store").value]; if (!kind) return "";
+  const where = LAYOUT[kind][catOf(n.toUpperCase())];
+  return where ? "At " + $("store").value + ", this is usually in " + where + "." : "";
+}
+try { $("store").value = localStorage.getItem("ss-store") || ""; $("branch").value = localStorage.getItem("ss-branch") || ""; } catch {}
+$("store").onchange = () => { try { localStorage.setItem("ss-store", $("store").value); } catch {} lastHintFor = null; };
+$("branch").oninput = () => { try { localStorage.setItem("ss-branch", $("branch").value); } catch {} lastHintFor = null; };
+
+// Save-spot sheet
+const ZONES = ["Front", "Middle aisle", "Back wall", "Side wall", "End cap", "Cooler", "Freezer", "By registers", "Behind counter"];
+const LEVELS = ["Bottom", "Knee", "Waist", "Chest", "Eye level", "Top"];
+function chips(id, list) {
+  $(id).innerHTML = ""; list.forEach(v => { const b = document.createElement("button"); b.type = "button"; b.className = "chip"; b.textContent = v; b.setAttribute("aria-pressed", "false");
+    b.onclick = () => { const on = b.getAttribute("aria-pressed") !== "true"; [...$(id).children].forEach(c => c.setAttribute("aria-pressed", "false")); b.setAttribute("aria-pressed", String(on)); };
+    $(id).appendChild(b); });
+}
+const picked = id => ([...$(id).children].find(c => c.getAttribute("aria-pressed") === "true") || {}).textContent || "";
+function updateCount() { const n = loadMap().length; $("mapCount").textContent = n ? n + " spot" + (n === 1 ? "" : "s") + " saved on this phone." : "Nothing saved yet."; }
+$("saveBtn").onclick = () => {
+  if (!nameVal()) { setState("", "Add the item", "Add the order screenshot or type the item first."); return; }
+  if (!$("store").value) { setState("", "Pick the store", "Choose the store at the top so the spot is saved for that store."); return; }
+  chips("spZone", ZONES); chips("spLevel", LEVELS);
+  $("spAisle").value = shotLoc && shotLoc.aisle || ""; $("spNote").value = "";
+  if (shotLoc && shotLoc.shelf) { const L = ["Bottom", "Knee", "Waist", "Chest", "Eye level", "Top"][Math.min(shotLoc.shelf, 6) - 1]; [...$("spLevel").children].forEach(c => c.textContent === L && c.click()); }
+  if (shotCold) [...$("spZone").children].forEach(c => c.textContent === "Cooler" && c.click());
+  $("sheetFor").textContent = nameVal() + " at " + $("store").value + ($("branch").value.trim() ? " (" + $("branch").value.trim() + ")" : "");
+  updateCount(); $("sheet").hidden = false;
+};
+$("spCancel").onclick = () => { $("sheet").hidden = true; };
+$("spSave").onclick = () => {
+  const n = nameVal(), e = { store: storeKey(), item: n, cat: catOf(n.toUpperCase()), aisle: $("spAisle").value.trim(), zone: picked("spZone"), level: picked("spLevel"),
+    note: $("spNote").value.trim(), price: shotPrice || null, at: Date.now() };
+  const m = loadMap().filter(x => !(x.store === e.store && sameItem(x.item, n))); m.push(e);
+  const ok = saveMap(m); $("sheet").hidden = true; lastHintFor = null;
+  setState(ok ? "go" : "stop", ok ? "Saved" : "Couldn't save", ok ? "Next time at this store, you'll see " + q(spotText(e) || "this spot") + " straight away." : "This browser blocked saving. Try regular Chrome, not incognito.");
+};
+$("exportBtn").onclick = () => {
+  const m = loadMap(); if (!m.length) return;
+  const cols = ["store", "item", "cat", "aisle", "zone", "level", "note", "price", "at"];
+  const csv = [cols.join(",")].concat(m.map(e => cols.map(c => { const v = c === "at" ? new Date(e.at).toISOString() : (e[c] ?? ""); return '"' + String(v).replace(/"/g, '""') + '"'; }).join(","))).join("\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "shelf-spotter-map-" + new Date().toISOString().slice(0, 10) + ".csv"; a.click();
+};
+
 let lastHintFor = null;
-setInterval(() => { const n = nameVal() + "|" + shotPrice + shotSpirits + shotCold + JSON.stringify(shotLoc); if (n === lastHintFor) return; lastHintFor = n;
-  const h = shelfHint(nameVal()); $("hint").hidden = !h; $("hint").textContent = h; }, 400);
+setInterval(() => { const n = nameVal() + "|" + shotPrice + shotSpirits + shotCold + JSON.stringify(shotLoc) + storeKey() + loadMap().length; if (n === lastHintFor) return; lastHintFor = n;
+  const nm = nameVal(), learned = nm ? learnedHint(nm) : "";
+  const cold = (shotCold || COLD.test(nm.toUpperCase())) ? "Cooler item: open the door before you sweep. The scanner can't read tags through the glass." : "";
+  // You found it here before: that beats every guess. Otherwise the most specific guesses first, three lines at most.
+  const h = !nm ? "" : learned.startsWith("You found") ? [learned, cold].filter(Boolean).join("\n")
+    : [learned, shotLoc && (shotLoc.bay || shotLoc.shelf) ? "" : chainHint(nm), ...shelfHint(nm).split("\n")].filter(Boolean).slice(0, 3).join("\n"); $("hint").hidden = !h; $("hint").textContent = h; }, 400);
 try { $("itemName").value = localStorage.getItem("ss-item") || ""; } catch {}
 $("itemName").addEventListener("input", () => { try { localStorage.setItem("ss-item", nameVal()); } catch {} });
 
@@ -414,7 +552,7 @@ function found(snap, best, second, strong) {
   drawBoxes(snap, best, true);
   let msg = `Tag reads ${q(best.text)}. Your item sits right above it. Slot looks empty? Check behind the front row.`;
   if (second && best.score - second.score < 0.15 && second.text !== best.text) msg += ` Look-alike nearby: ${q(second.text)}.`;
-  setState("go", "Found it", msg);
+  setState("go", "Found it", msg + " Tap <b>Save spot</b> so next time is instant.");
   $("pauseBtn").hidden = true; $("resumeBtn").hidden = false;
 }
 const q = t => "<q>" + esc(pretty(t)) + "</q>";
