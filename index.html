@@ -104,6 +104,11 @@ input[type=file] { display: none; }
     <button class="btn" id="saveBtn" type="button">Save spot</button>
     <button class="btn" id="undoBtn" type="button" hidden>Undo save</button>
   </div>
+  <div class="ctrls" id="levelRow" hidden>
+    <button class="btn tag" type="button" data-level="Top">Top</button>
+    <button class="btn tag" type="button" data-level="Middle">Middle</button>
+    <button class="btn tag" type="button" data-level="Low">Low</button>
+  </div>
 </div>
 
 <div class="sheet" id="sheet" role="dialog" aria-label="Save where you found it" hidden>
@@ -426,8 +431,9 @@ $("branch").oninput = () => { try { localStorage.setItem("ss-branch", $("branch"
 
 // Save-spot sheet
 const ZONES = ["Front", "Middle aisle", "Back wall", "Side wall", "End cap", "Cooler", "Freezer", "By registers", "Behind counter"];
-const LEVELS = ["Bottom", "Knee", "Waist", "Chest", "Eye level", "Top"];
-const SHEET_LEVELS = ["Bottom", "Knee", "Middle", "Waist", "Chest", "Eye level", "Top"];
+const LEVELS = ["Top", "Middle", "Low"];
+// Fry's/Kroger shelf numbers count up from the bottom: 1-2 low, 3-4 middle, 5+ top.
+const levelFromShelf = n => !n ? "" : n <= 2 ? "Low" : n <= 4 ? "Middle" : "Top";
 function chips(id, list) {
   $(id).innerHTML = ""; list.forEach(v => { const b = document.createElement("button"); b.type = "button"; b.className = "chip"; b.textContent = v; b.setAttribute("aria-pressed", "false");
     b.onclick = () => { const on = b.getAttribute("aria-pressed") !== "true"; [...$(id).children].forEach(c => c.setAttribute("aria-pressed", "false")); b.setAttribute("aria-pressed", String(on)); };
@@ -438,29 +444,18 @@ function updateCount() { const n = loadMap().length; $("mapCount").textContent =
 $("saveBtn").onclick = () => {
   if (!nameVal()) { setState("", "Add the item", "Add the order screenshot or type the item first."); return; }
   if (!$("store").value) { setState("", "Pick the store", "Choose the store at the top so the spot is saved for that store."); return; }
-  chips("spZone", ZONES); chips("spLevel", SHEET_LEVELS);
+  chips("spZone", ZONES); chips("spLevel", LEVELS);
   const autoLv = lastAuto && sameItem(lastAuto.e.item, nameVal()) && lastAuto.e.level;
   $("spAisle").value = shotLoc && shotLoc.aisle || ""; $("spNote").value = "";
-  if (shotLoc && shotLoc.shelf) { const L = ["Bottom", "Knee", "Waist", "Chest", "Eye level", "Top"][Math.min(shotLoc.shelf, 6) - 1]; [...$("spLevel").children].forEach(c => c.textContent === L && c.click()); }
+  const shelfLv = levelFromShelf(shotLoc && shotLoc.shelf); if (shelfLv) [...$("spLevel").children].forEach(c => c.textContent === shelfLv && c.click());
   if (shotCold) [...$("spZone").children].forEach(c => c.textContent === "Cooler" && c.click());
-  if (autoLv && !(shotLoc && shotLoc.shelf)) [...$("spLevel").children].forEach(c => c.textContent === autoLv && c.click());
+  if (autoLv && !shelfLv) [...$("spLevel").children].forEach(c => c.textContent === autoLv && c.click());
   $("sheetFor").textContent = nameVal() + " at " + $("store").value + ($("branch").value.trim() ? " (" + $("branch").value.trim() + ")" : "");
   updateCount(); $("sheet").hidden = false;
 };
 $("spCancel").onclick = () => { $("sheet").hidden = true; };
 $("spSave").onclick = () => saveSpot("found");
 $("spOut").onclick = () => saveSpot("out");
-// ---------- Shelf height from the phone's tilt ----------
-// Holding the phone upright and level reads about 90 degrees. Tilted down at the bottom shelf, lower; tilted up at the top, higher.
-// Three wide buckets with a dead zone between them, so small wobbles don't flip the answer.
-const tilt = [];
-addEventListener("deviceorientation", ev => { if (ev.beta == null) return; tilt.push([Date.now(), ev.beta]); while (tilt.length && Date.now() - tilt[0][0] > 1000) tilt.shift(); });
-function shelfFromTilt() {
-  if (tilt.length < 3) return "";
-  const b = tilt.reduce((t, x) => t + x[1], 0) / tilt.length;
-  if (b < 62) return "Bottom"; if (b > 112) return "Top"; if (b > 72 && b < 102) return "Middle"; return "";
-}
-
 let lastAuto = null; // { e, prevMap, shared } so Undo can put things back
 function saveSpot(status, preset) {
   const n = nameVal(), f = preset || { aisle: $("spAisle").value.trim(), zone: picked("spZone"), level: picked("spLevel"), note: $("spNote").value.trim() };
@@ -470,16 +465,38 @@ function saveSpot(status, preset) {
   // A new find replaces your old spot and any out-of-stock mark for it; an out-of-stock mark keeps the found spot.
   const m = loadMap().filter(x => !(x.store === e.store && sameItem(x.item, n) && (status === "found" || x.status === "out"))); m.push(e);
   const ok = saveMap(m); $("sheet").hidden = true; lastHintFor = null;
-  const rec = { e, prevMap, sharedId: null }; if (preset) lastAuto = rec;
-  if (sb && sbUser) sb.from("spots").insert({ store: e.store, item: e.item, item_key: itemKey(e.item), cat: e.cat || null, aisle: e.aisle || null,
-      zone: e.zone || null, level: e.level || null, note: e.note || null, price: e.price, status }).select("id")
-    .then(({ data, error }) => { if (error) setState("stop", "Saved on this phone only", "Couldn't share it with the team: " + esc(error.message));
-      else { rec.sharedId = data && data[0] && data[0].id; delete teamCache[e.store]; fetchTeam(e.store); } });
-  if (preset) return ok;
+  const rec = { e, prevMap, sharedId: null, shared: false }; if (preset) { lastAuto = rec; return ok; }
+  shareSpot(rec);
   if (!ok) setState("stop", "Couldn't save", "This browser blocked saving. Try regular Chrome, not incognito.");
   else if (status === "out") setState("stop", "Marked out of stock", "Flagged for today" + (sb && sbUser ? ", for the whole team" : " on this phone") + ". It clears by tomorrow.");
   else setState("go", "Saved", "Next time at this store, you'll see " + q(spotText(e) || "this spot") + " straight away.");
 }
+function shareSpot(rec) {
+  if (rec.shared) return; rec.shared = true; const e = rec.e, status = e.status;
+  if (sb && sbUser) sb.from("spots").insert({ store: e.store, item: e.item, item_key: itemKey(e.item), cat: e.cat || null, aisle: e.aisle || null,
+      zone: e.zone || null, level: e.level || null, note: e.note || null, price: e.price, status }).select("id")
+    .then(({ data, error }) => { if (error) setState("stop", "Saved on this phone only", "Couldn't share it with the team: " + esc(error.message));
+      else { rec.sharedId = data && data[0] && data[0].id; delete teamCache[e.store]; fetchTeam(e.store); } });
+}
+// The shelf we already know for this item at this store (yours first, then the team's), if any.
+function knownLevel(n) {
+  const key = storeKey(); if (!key) return "";
+  const mine = loadMap().filter(e => e.store === key && e.status !== "out" && e.level && LEVELS.includes(e.level) && sameItem(n, e.item)).sort((a, b) => b.at - a.at)[0];
+  if (mine) return mine.level;
+  const c = teamCache[key]; const t = c && c.rows.filter(r => r.status !== "out" && r.level && LEVELS.includes(r.level) && sameItem(n, r.item))
+    .sort((a, b) => b.shoppers - a.shoppers || new Date(b.last_seen) - new Date(a.last_seen))[0];
+  return t ? t.level : "";
+}
+// After an auto-save: one tap for the shelf, then it's shared. Skipping still shares it, without a height.
+function finishAuto(level) {
+  const r = lastAuto; $("levelRow").hidden = true; if (!r || r.shared) return;
+  if (level) { r.e.level = level; const m = loadMap(); const x = m.find(y => y.at === r.e.at && y.item === r.e.item); if (x) { x.level = level; saveMap(m); } lastHintFor = null; }
+  shareSpot(r);
+}
+document.querySelectorAll("#levelRow [data-level]").forEach(bt => bt.onclick = () => {
+  finishAuto(bt.dataset.level);
+  setState("go", "Saved", "Got it: " + q(bt.dataset.level.toLowerCase() + " shelf") + (sb && sbUser ? ". Shared with the team." : "."));
+});
 $("exportBtn").onclick = () => {
   const m = loadMap(); if (!m.length) return;
   const cols = ["store", "item", "cat", "aisle", "zone", "level", "note", "price", "status", "at"];
@@ -560,8 +577,6 @@ $("itemName").addEventListener("input", () => { try { localStorage.setItem("ss-i
 
 // ---------- Camera ----------
 $("startBtn").onclick = async () => {
-  // iPhones ask before sharing the phone's tilt; Android just allows it.
-  try { if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission(); } catch {}
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: false,
       video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
@@ -584,12 +599,12 @@ $("torchBtn").onclick = async () => {
 };
 $("pauseBtn").onclick = () => { paused = !paused; $("pauseBtn").textContent = paused ? "Resume" : "Pause"; if (!paused) loop(); else setState("", "Paused", "Tap Resume to keep scanning."); };
 $("undoBtn").onclick = async () => {
-  if (!lastAuto) return; const r = lastAuto; lastAuto = null; $("undoBtn").hidden = true;
+  if (!lastAuto) return; const r = lastAuto; lastAuto = null; $("undoBtn").hidden = true; $("levelRow").hidden = true; r.shared = true;
   saveMap(r.prevMap); lastHintFor = null;
   if (sb && sbUser && r.sharedId) { await sb.from("spots").delete().eq("id", r.sharedId); delete teamCache[r.e.store]; fetchTeam(r.e.store); }
   setState("", "Save undone", "That spot wasn't kept. Keep scanning to find the right tag.");
 };
-$("resumeBtn").onclick = () => { $("undoBtn").hidden = true; frozen.style.display = "none"; clearOverlay(); $("resumeBtn").hidden = true; $("pauseBtn").hidden = false; paused = false; loop(); };
+$("resumeBtn").onclick = () => { finishAuto(""); $("undoBtn").hidden = true; frozen.style.display = "none"; clearOverlay(); $("resumeBtn").hidden = true; $("pauseBtn").hidden = false; paused = false; loop(); };
 
 // ---------- Scan loop: read a frame, match, repeat ----------
 let looping = false;
@@ -664,10 +679,13 @@ function found(snap, best, second, strong) {
   // Confirmed tag = save the spot automatically (once per item per 10 minutes). Undo if it grabbed the wrong tag.
   const recent = lastAuto && lastAuto.e.store === storeKey() && sameItem(lastAuto.e.item, nameVal()) && Date.now() - lastAuto.e.at < 600e3;
   if (storeKey() && nameVal() && !recent) {
+    // Only ask for the shelf on a new product: reuse the screenshot's shelf number or what's already on the map.
+    const known = levelFromShelf(shotLoc && shotLoc.shelf) || knownLevel(nameVal());
     const ok = saveSpot("found", { aisle: shotLoc && shotLoc.aisle || "", zone: shotCold ? "Cooler" : "",
-      level: shotLoc && shotLoc.shelf ? LEVELS[Math.min(shotLoc.shelf, 6) - 1] : shelfFromTilt(), note: "tag: " + pretty(best.text).slice(0, 60) });
+      level: known, note: "tag: " + pretty(best.text).slice(0, 60) });
     const lv = lastAuto && lastAuto.e.level;
-    msg += ok ? " <b>Spot saved" + (lv ? " (" + lv.toLowerCase() + " shelf)" : "") + (sb && sbUser ? " and shared" : "") + ".</b> Tap Save spot to add details." : "";
+    if (ok && lv) { msg += " <b>Spot saved (" + lv.toLowerCase() + " shelf).</b>"; finishAuto(lv); }
+    else if (ok) { msg += " <b>Spot saved. Which shelf: top, middle or low?</b>"; $("levelRow").hidden = false; }
     $("undoBtn").hidden = !ok;
   } else if (!storeKey()) msg += " Pick the store at the top and finds will save themselves.";
   setState("go", "Found it", msg);
@@ -729,7 +747,7 @@ try { const u = localStorage.getItem("ss-pic"); if (u) setPic(u); } catch {}
 $("pic").onclick = () => { $("big").hidden = false; };
 $("big").onclick = () => { $("big").hidden = true; };
 // Typing a different name by hand means the old picture no longer applies.
-$("itemName").addEventListener("input", () => { setPic(null); shotPrice = 0; shotSpirits = false; shotCold = false; shotLoc = null; });
+$("itemName").addEventListener("input", () => { finishAuto(""); setPic(null); shotPrice = 0; shotSpirits = false; shotCold = false; shotLoc = null; });
 
 // ---------- Order screenshot: fill in the name and aisle ----------
 $("shotBtn").onclick = () => $("shotInput").click();
