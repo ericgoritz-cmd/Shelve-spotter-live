@@ -49,7 +49,7 @@ input[type=file] { display: none; }
 .big { position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; padding: 24px; background: #000d; cursor: zoom-out; }
 .big img { max-width: 100%; max-height: 80vh; border-radius: 12px; background: #fff; }
 .big p { margin: 12px 0 0; color: #d9e2de; text-align: center; }
-.hint { margin: 0; font-size: .9rem; color: var(--ink); background: #fff6d6; border-left: 4px solid var(--tag); padding: 6px 8px; border-radius: 4px; }
+.hint { white-space: pre-line; margin: 0; font-size: .9rem; color: var(--ink); background: #fff6d6; border-left: 4px solid var(--tag); padding: 6px 8px; border-radius: 4px; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -258,7 +258,7 @@ const esc = t => String(t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;"
 const pretty = t => t.replace(/(\d)\s*(?:0Z|02|0z)\b/g, "$1 OZ");
 const nameVal = () => $("itemName").value.trim();
 // Where on the shelf to look first, from the size and price. Stores mostly shelve this way, not always.
-let shotPrice = 0, shotSpirits = false; // from the order screenshot
+let shotPrice = 0, shotSpirits = false, shotCold = false; // from the order screenshot
 const SPIRIT = /VODKA|WHISK|BOURBON|\bRUM\b|TEQUILA|\bGIN\b|BRANDY|COGNAC|SCOTCH|LIQUEUR|MEZCAL|SCHNAPPS/;
 function shelfHint(n) {
   const u = n.toUpperCase().replace(/,/g, "");
@@ -272,18 +272,35 @@ function shelfHint(n) {
     size = "Mini size: often on a separate small-bottle shelf, near the register or behind the counter.";
   else if (litres >= 0.9 && litres < 1.5)
     size = "Liter size: usually just below the 750 ml bottles of the same brand.";
-  // Liquor price tier, compared per 750 ml so a cheap 1.75 L and a pricey 750 ml line up fairly.
-  let tier = "";
-  if ((shotSpirits || SPIRIT.test(u)) && shotPrice > 0 && litres > 0.1) {
-    const per750 = shotPrice / litres * 0.75;
-    if (per750 < 13) tier = "Budget bottle (about $" + per750.toFixed(0) + " per 750 ml): look low, bottom two shelves.";
-    else if (per750 < 35) tier = "Mid-price (about $" + per750.toFixed(0) + " per 750 ml): look at eye level.";
-    else tier = "Premium (about $" + per750.toFixed(0) + " per 750 ml): look on the top shelf or in a locked case.";
+  else if (count >= 6 || /VARIETY PACK|MULTIPACK|MULTI-PACK/.test(u))
+    size = "Multipack: usually below the single cans or bottles of the same brand.";
+  const lines = [];
+  const spirit = shotSpirits || SPIRIT.test(u);
+  // 1. Section: stores group by type first.
+  const kind = (u.match(SPIRIT) || [""])[0];
+  if (kind) lines.push("Go to the " + (kind === "WHISK" ? "WHISKEY" : kind.trim()) + " section first.");
+  // 2. Coolers: tags behind the glass door don't read through glare.
+  if (shotCold || COLD.test(u)) lines.push("Cooler item: open the door before you sweep. The scanner can't read tags through the glass.");
+  // 3. Groceries sit in brand blocks, top to bottom; store brands usually sit right next to the name brand.
+  if (!spirit) {
+    const store = (u.match(STORE_BRANDS) || [""])[0];
+    const brand = store || (n.trim().split(/\s+/)[0] || "").replace(/[^A-Za-z0-9'&-]/g, "");
+    if (brand.length >= 2) lines.push("Find the " + brand.toUpperCase() + " block, then sweep it top to bottom." + (store ? " Store brands usually sit right beside the name brand they copy." : ""));
   }
-  return [size, tier].filter(Boolean).join(" ");
+  if (size) lines.push(size);
+  // 4. Liquor price tier, compared per 750 ml so a cheap 1.75 L and a pricey 750 ml line up fairly.
+  if (spirit && shotPrice > 0 && litres > 0.1) {
+    const per750 = shotPrice / litres * 0.75;
+    if (per750 < 13) lines.push("Budget bottle (about $" + per750.toFixed(0) + " per 750 ml): look low, bottom two shelves.");
+    else if (per750 < 35) lines.push("Mid-price (about $" + per750.toFixed(0) + " per 750 ml): usually eye level.");
+    else lines.push("Premium (about $" + per750.toFixed(0) + " per 750 ml): top shelf or a locked case.");
+  }
+  return lines.join("\n");
 }
+const COLD = /CHEESE|CHEDDAR|MOZZARELLA|YOGURT|YOGHURT|\bMILK\b|CREAMER|BUTTER|\bEGGS?\b|FROZEN|ICE CREAM|\bDELI\b|LUNCHMEAT|HOT DOGS?|BACON|SOUR CREAM|COTTAGE|HUMMUS|SALSA FRESCA|ORANGE JUICE|KOMBUCHA/;
+const STORE_BRANDS = /SIGNATURE SELECT|SIGNATURE CAFE|O ORGANICS|OPEN NATURE|LUCERNE|SIMPLE TRUTH|PRIVATE SELECTION|KROGER|GREAT VALUE|GOOD & GATHER|KIRKLAND SIGNATURE|365 BY WHOLE FOODS|MARKET PANTRY|FOOD CLUB|HILL COUNTRY FARE|H-E-B|ESSENTIAL EVERYDAY/;
 let lastHintFor = null;
-setInterval(() => { const n = nameVal() + "|" + shotPrice + shotSpirits; if (n === lastHintFor) return; lastHintFor = n;
+setInterval(() => { const n = nameVal() + "|" + shotPrice + shotSpirits + shotCold; if (n === lastHintFor) return; lastHintFor = n;
   const h = shelfHint(nameVal()); $("hint").hidden = !h; $("hint").textContent = h; }, 400);
 try { $("itemName").value = localStorage.getItem("ss-item") || ""; } catch {}
 $("itemName").addEventListener("input", () => { try { localStorage.setItem("ss-item", nameVal()); } catch {} });
@@ -442,7 +459,7 @@ try { const u = localStorage.getItem("ss-pic"); if (u) setPic(u); } catch {}
 $("pic").onclick = () => { $("big").hidden = false; };
 $("big").onclick = () => { $("big").hidden = true; };
 // Typing a different name by hand means the old picture no longer applies.
-$("itemName").addEventListener("input", () => { setPic(null); shotPrice = 0; shotSpirits = false; });
+$("itemName").addEventListener("input", () => { setPic(null); shotPrice = 0; shotSpirits = false; shotCold = false; });
 
 // ---------- Order screenshot: fill in the name and aisle ----------
 $("shotBtn").onclick = () => $("shotInput").click();
@@ -473,6 +490,7 @@ $("shotInput").onchange = async e => {
     const pm = sizeAt >= 0 ? all[sizeAt].t.match(/\$\s?(\d+(?:\.\d{2})?)/) : null;
     shotPrice = pm ? parseFloat(pm[1]) : 0;
     shotSpirits = /spirits|liquor|wine\s*\/\s*beer/i.test(full);
+    shotCold = /dairy|frozen|refrigerat|deli\b|cooler/i.test(full);
     if (lines[0]) { $("itemName").value = lines[0].t; try { localStorage.setItem("ss-item", lines[0].t); } catch {} }
     const picks = $("picks"); picks.innerHTML = "";
     lines.forEach(l => { const b = document.createElement("button"); b.type = "button"; b.className = "pick"; b.textContent = l.t;
