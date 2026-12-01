@@ -117,6 +117,15 @@ input[type=file] { display: none; }
   <label for="spNote">Note (optional)</label>
   <input id="spNote" type="text" autocomplete="off" placeholder="e.g. behind the Kraft Singles, left of the Velveeta">
   <div class="ctrls"><button class="btn" id="spCancel" type="button">Cancel</button><button class="btn tag" id="spSave" type="button">Save</button></div>
+  <button class="btn" id="spOut" type="button" style="border-color:var(--stop);color:var(--stop)">Not on the shelf today</button>
+  <div id="team" hidden>
+    <p class="note" id="teamLine"></p>
+    <div class="card-row" id="teamSignIn" hidden>
+      <input id="teamEmail" type="email" autocomplete="email" placeholder="Your email" style="flex:1">
+      <button class="btn" id="teamSend" type="button">Send sign-in link</button>
+    </div>
+    <button class="btn" id="teamOut" type="button" hidden style="min-height:36px;padding:6px 10px">Sign out</button>
+  </div>
   <p class="note"><span id="mapCount"></span> <button class="btn" id="exportBtn" type="button" style="min-height:36px;padding:6px 10px">Export my map</button></p>
 </div>
 
@@ -396,10 +405,12 @@ const spotText = e => [e.aisle && "Aisle " + e.aisle, e.zone, e.level && e.level
 function learnedHint(n) {
   const key = storeKey(); if (!key) return "";
   const m = loadMap().filter(e => e.store === key);
-  const hit = m.filter(e => sameItem(n, e.item)).sort((a, b) => b.at - a.at)[0];
+  const out = m.filter(e => e.status === "out" && Date.now() - e.at < 18 * 3600e3 && sameItem(n, e.item))[0];
+  const hit = m.filter(e => e.status !== "out" && sameItem(n, e.item)).sort((a, b) => b.at - a.at)[0];
+  if (out) return "You found this here before" + (hit ? " (" + spotText(hit) + ")" : "") + ", but marked it NOT ON THE SHELF today at " + new Date(out.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + ".";
   if (hit) return "You found this here on " + new Date(hit.at).toLocaleDateString() + ": " + spotText(hit) + ".";
   const cat = catOf(n.toUpperCase());
-  const near = cat && m.filter(e => e.cat === cat).sort((a, b) => b.at - a.at)[0];
+  const near = cat && m.filter(e => e.cat === cat && e.status !== "out").sort((a, b) => b.at - a.at)[0];
   if (near) return "Similar item found here before (" + near.item.split(/\s+/).slice(0, 4).join(" ") + "): " + spotText(near) + ".";
   return "";
 }
@@ -433,27 +444,97 @@ $("saveBtn").onclick = () => {
   updateCount(); $("sheet").hidden = false;
 };
 $("spCancel").onclick = () => { $("sheet").hidden = true; };
-$("spSave").onclick = () => {
+$("spSave").onclick = () => saveSpot("found");
+$("spOut").onclick = () => saveSpot("out");
+function saveSpot(status) {
   const n = nameVal(), e = { store: storeKey(), item: n, cat: catOf(n.toUpperCase()), aisle: $("spAisle").value.trim(), zone: picked("spZone"), level: picked("spLevel"),
-    note: $("spNote").value.trim(), price: shotPrice || null, at: Date.now() };
-  const m = loadMap().filter(x => !(x.store === e.store && sameItem(x.item, n))); m.push(e);
+    note: $("spNote").value.trim(), price: shotPrice || null, at: Date.now(), status };
+  // A new find replaces your old spot and any out-of-stock mark for it; an out-of-stock mark keeps the found spot.
+  const m = loadMap().filter(x => !(x.store === e.store && sameItem(x.item, n) && (status === "found" || x.status === "out"))); m.push(e);
   const ok = saveMap(m); $("sheet").hidden = true; lastHintFor = null;
-  setState(ok ? "go" : "stop", ok ? "Saved" : "Couldn't save", ok ? "Next time at this store, you'll see " + q(spotText(e) || "this spot") + " straight away." : "This browser blocked saving. Try regular Chrome, not incognito.");
-};
+  if (sb && sbUser) sb.from("spots").insert({ store: e.store, item: e.item, item_key: itemKey(e.item), cat: e.cat || null, aisle: e.aisle || null,
+      zone: e.zone || null, level: e.level || null, note: e.note || null, price: e.price, status })
+    .then(({ error }) => { if (error) setState("stop", "Saved on this phone only", "Couldn't share it with the team: " + esc(error.message));
+      else { delete teamCache[e.store]; fetchTeam(e.store); } });
+  if (!ok) setState("stop", "Couldn't save", "This browser blocked saving. Try regular Chrome, not incognito.");
+  else if (status === "out") setState("stop", "Marked out of stock", "Flagged for today" + (sb && sbUser ? ", for the whole team" : " on this phone") + ". It clears by tomorrow.");
+  else setState("go", "Saved", "Next time at this store, you'll see " + q(spotText(e) || "this spot") + " straight away.");
+}
 $("exportBtn").onclick = () => {
   const m = loadMap(); if (!m.length) return;
-  const cols = ["store", "item", "cat", "aisle", "zone", "level", "note", "price", "at"];
+  const cols = ["store", "item", "cat", "aisle", "zone", "level", "note", "price", "status", "at"];
   const csv = [cols.join(",")].concat(m.map(e => cols.map(c => { const v = c === "at" ? new Date(e.at).toISOString() : (e[c] ?? ""); return '"' + String(v).replace(/"/g, '""') + '"'; }).join(","))).join("\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "shelf-spotter-map-" + new Date().toISOString().slice(0, 10) + ".csv"; a.click();
 };
 
+// ---------- Shared map (Supabase) ----------
+// Fill these two in after setting up Supabase (see supabase-setup.sql). Both are safe to publish:
+// the database rules only let signed-in shoppers add spots and read one store at a time.
+const CONFIG = { supabaseUrl: "", supabaseKey: "" };
+let sb = null, sbUser = null; const teamCache = {};
+const itemKey = n => TagMatch.itemTokens(n).slice(0, 6).join(" ");
+function teamUI() {
+  $("team").hidden = !sb;
+  if (!sb) return;
+  $("teamSignIn").hidden = !!sbUser; $("teamOut").hidden = !sbUser;
+  $("teamLine").textContent = sbUser ? "Signed in as " + sbUser.email + ". Your spots are shared with the team." : "Sign in to share spots with the team and see theirs.";
+}
+async function initTeam() {
+  if (!CONFIG.supabaseUrl || !CONFIG.supabaseKey) return;
+  try {
+    await new Promise((res, rej) => { const sc = document.createElement("script");
+      sc.src = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); });
+    sb = window.supabase.createClient(CONFIG.supabaseUrl, CONFIG.supabaseKey, { auth: { persistSession: true, detectSessionInUrl: true } });
+    const { data } = await sb.auth.getSession(); sbUser = data.session ? data.session.user : null;
+    sb.auth.onAuthStateChange((_e, sess) => { sbUser = sess ? sess.user : null; for (const k in teamCache) delete teamCache[k]; teamUI(); lastHintFor = null; });
+  } catch { sb = null; }
+  teamUI();
+}
+initTeam();
+$("teamSend").onclick = async () => {
+  const email = $("teamEmail").value.trim(); if (!sb || !email) return;
+  $("teamSend").textContent = "Sending…";
+  // shouldCreateUser: false = invite-only. Only people you've added in Supabase can sign in.
+  const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: false } });
+  $("teamSend").textContent = "Send sign-in link";
+  $("teamLine").textContent = error ? "Couldn't send: " + (/signups not allowed|not found/i.test(error.message) ? "that email isn't on the team list yet." : error.message)
+    : "Check your email and tap the link. It opens this page signed in.";
+};
+$("teamOut").onclick = async () => { if (sb) await sb.auth.signOut(); };
+async function fetchTeam(key) {
+  if (!sb || !sbUser || !key) return;
+  const c = teamCache[key]; if (c && (c.loading || Date.now() - c.at < 120000)) return;
+  teamCache[key] = { loading: true, rows: c ? c.rows : [], at: 0 };
+  const { data, error } = await sb.rpc("spots_for_store", { p_store: key });
+  teamCache[key] = { rows: error ? (c ? c.rows : []) : data || [], at: Date.now() };
+  lastHintFor = null;
+}
+function teamHint(n) {
+  const c = teamCache[storeKey()]; if (!c || !c.rows.length) return "";
+  const mine = c.rows.filter(r => sameItem(n, r.item));
+  const outs = mine.filter(r => r.status === "out"), hits = mine.filter(r => r.status !== "out").sort((a, b) => b.shoppers - a.shoppers || new Date(b.last_seen) - new Date(a.last_seen));
+  const outN = outs.reduce((t, r) => t + Number(r.shoppers), 0);
+  const outLine = outN ? "Reported NOT ON THE SHELF today by " + (outN > 1 ? outN + " shoppers" : "1 shopper") + " (last at " +
+    new Date(Math.max(...outs.map(r => +new Date(r.last_seen)))).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + "). Check the back stock or pick a substitute." : "";
+  if (!hits.length) return outLine;
+  const h = hits[0], who = h.shoppers > 1 ? h.shoppers + " shoppers" : h.mine ? "you" : "1 shopper";
+  let t = "Team map: " + (spotText(h) || "saved here") + " (found by " + who + ", last " + new Date(h.last_seen).toLocaleDateString() + ").";
+  if (hits[1]) t += " Also seen: " + spotText(hits[1]) + ".";
+  return outLine ? outLine + "\n" + t : t;
+}
+
 let lastHintFor = null;
-setInterval(() => { const n = nameVal() + "|" + shotPrice + shotSpirits + shotCold + JSON.stringify(shotLoc) + storeKey() + loadMap().length; if (n === lastHintFor) return; lastHintFor = n;
-  const nm = nameVal(), learned = nm ? learnedHint(nm) : "";
+setInterval(() => { fetchTeam(storeKey()); const tc = teamCache[storeKey()];
+  const n = nameVal() + "|" + shotPrice + shotSpirits + shotCold + JSON.stringify(shotLoc) + storeKey() + loadMap().length + (tc ? tc.at : 0) + !!sbUser; if (n === lastHintFor) return; lastHintFor = n;
+  const nm = nameVal(), learned = nm ? learnedHint(nm) : "", team = nm ? teamHint(nm) : "";
   const cold = (shotCold || COLD.test(nm.toUpperCase())) ? "Cooler item: open the door before you sweep. The scanner can't read tags through the glass." : "";
-  // You found it here before: that beats every guess. Otherwise the most specific guesses first, three lines at most.
-  const h = !nm ? "" : learned.startsWith("You found") ? [learned, cold].filter(Boolean).join("\n")
-    : [learned, shotLoc && (shotLoc.bay || shotLoc.shelf) ? "" : chainHint(nm), ...shelfHint(nm).split("\n")].filter(Boolean).slice(0, 3).join("\n"); $("hint").hidden = !h; $("hint").textContent = h; }, 400);
+  const exact = shotLoc && (shotLoc.bay || shotLoc.shelf);
+  // Order of trust: DoorDash's exact spot (the store's own data), then your map and the team map, then the chain's typical layout.
+  const mine = learned.startsWith("You found") ? learned : "";
+  const h = !nm ? "" : exact ? [shelfHint(nm).split("\n")[0], mine, ...team.split("\n"), cold].filter(Boolean).slice(0, 3).join("\n")
+    : (mine || team) ? [mine, ...team.split("\n"), cold].filter(Boolean).slice(0, 3).join("\n")
+    : [learned, chainHint(nm), ...shelfHint(nm).split("\n")].filter(Boolean).slice(0, 3).join("\n");
+  $("hint").hidden = !h; $("hint").textContent = h; }, 400);
 try { $("itemName").value = localStorage.getItem("ss-item") || ""; } catch {}
 $("itemName").addEventListener("input", () => { try { localStorage.setItem("ss-item", nameVal()); } catch {} });
 
