@@ -111,6 +111,7 @@ input[type=file] { display: none; }
     <div class="card-row">
       <button class="btn" id="shotBtn" type="button">Order screenshot</button>
       <button class="btn" id="torchBtn" type="button" hidden>Light off</button>
+      <button class="btn" id="zoomBtn" type="button" hidden>Zoom 1x</button>
     </div>
   </div>
   <input type="file" id="shotInput" accept="image/*" multiple>
@@ -679,7 +680,8 @@ $("startBtn").onclick = async () => {
       video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
     video.srcObject = stream; await video.play();
     track = stream.getVideoTracks()[0];
-    try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.torch) $("torchBtn").hidden = false; } catch {}
+    try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.torch) $("torchBtn").hidden = false;
+      if (caps.zoom && caps.zoom.max >= 2) { zoomSteps = [1, 2, Math.min(3, caps.zoom.max)].filter((z, i, a) => z >= caps.zoom.min && a.indexOf(z) === i); $("zoomBtn").hidden = false; } } catch {}
     try { if (track.getCapabilities && track.getCapabilities().focusMode?.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
     $("start").hidden = true; $("pauseBtn").hidden = false;
     try { wake = await navigator.wakeLock?.request("screen"); } catch {}
@@ -689,6 +691,12 @@ $("startBtn").onclick = async () => {
   }
 };
 document.addEventListener("visibilitychange", async () => { if (document.visibilityState === "visible" && running) { try { wake = await navigator.wakeLock?.request("screen"); } catch {} } });
+// Zoom in from a distance: 1x, 2x, 3x (where the phone's camera allows it).
+let zoomSteps = [1], zoomAt = 0;
+$("zoomBtn").onclick = async () => {
+  zoomAt = (zoomAt + 1) % zoomSteps.length;
+  try { await track.applyConstraints({ advanced: [{ zoom: zoomSteps[zoomAt] }] }); $("zoomBtn").textContent = "Zoom " + zoomSteps[zoomAt] + "x"; } catch {}
+};
 $("torchBtn").onclick = async () => {
   torchOn = !torchOn;
   try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); $("torchBtn").textContent = torchOn ? "Light on" : "Light off"; }
