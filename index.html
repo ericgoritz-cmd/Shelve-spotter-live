@@ -707,6 +707,31 @@ $("resumeBtn").onclick = () => {
 // How sure a tag match must be. On real Fry's and Sprouts tags: right tag 0.74-0.90, closest look-alike 0.48.
 const MATCH_AT = 0.6, MAYBE_AT = 0.5;
 
+// ---------- Reading the product itself (can, box, bottle) ----------
+// Every key word of the item's name close together on one package, brand included. "Close together" keeps
+// BUSH'S on one can and BLACK BEANS on the can next to it from adding up to a match.
+function labelMatch(name, words) {
+  const toks = TagMatch.itemTokens(name); if (toks.length < 2) return null;
+  const ws = words.filter(w => (w.conf == null || w.conf > 50) && /[A-Za-z]{2,}/.test(w.text))
+    .map(w => ({ ...w, T: w.text.toUpperCase().replace(/[’']/g, "").replace(/[^A-Z0-9]/g, "") }));
+  let best = null;
+  for (const b of ws) {
+    if (TagMatch.tokScore(toks[0], b.T) < 0.6) continue; // the brand
+    const h = b.y1 - b.y0, cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, R = Math.max(h * 6, b.x1 - b.x0);
+    const near = ws.filter(w => Math.abs((w.x0 + w.x1) / 2 - cx) < R && Math.abs((w.y0 + w.y1) / 2 - cy) < R);
+    let got = 0; const hit = [b];
+    for (const t of toks) { let s = 0, bw = null; for (const w of near) { const v = TagMatch.tokScore(t, w.T); if (v > s) { s = v; bw = w; } }
+      if (s >= 0.6) { got += s; if (bw && !hit.includes(bw)) hit.push(bw); } }
+    // Big words on the package that aren't in the name (PINTO when you want BLACK) point to a different variety.
+    const odd = near.filter(w => !hit.includes(w) && w.T.length >= 4 && (w.y1 - w.y0) >= h * 0.6 && (w.conf == null || w.conf > 70) && /[AEIOUY]/.test(w.T)
+      && !toks.some(t => TagMatch.tokScore(t, w.T) >= 0.6)).length;
+    const score = got / toks.length - Math.min(0.2, odd * 0.08);
+    if (!best || score > best.score) best = { score, text: hit.map(w => w.text).join(" "),
+      box: [Math.min(...hit.map(w => w.x0)), Math.min(...hit.map(w => w.y0)), Math.max(...hit.map(w => w.x1)), Math.max(...hit.map(w => w.y1))] };
+  }
+  return best;
+}
+
 // ---------- Barcode memory ----------
 // Once a tag is confirmed by name, remember its barcode number for that item. Next time, match the number instead:
 // "A 0030521041638" (Kroger/Fry's), "007-87325-20073" (Sprouts), or the barcode itself where the phone can decode it.
@@ -793,7 +818,10 @@ async function loop() {
       const res = TagMatch.find(name, tagWords);
       const best = res[0];
       if (best && best.score >= MATCH_AT) { const code = await codeNear(snap, tagWords, best.box); found(snap, best, res[1], true, code); break; }
+      const lab = labelMatch(name, words);
+      if (lab && lab.score >= 0.75) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
       if (best && best.score >= MAYBE_AT) { hint(best); continue; }
+      if (lab && lab.score >= 0.5) { hint({ ...lab, text: "label " + lab.text }); continue; }
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
       clearOverlay(); if (colorPicks.length) drawColor(colorPicks);
       setState("scan", "Scanning", (colorPicks.length && !bands.length ? "Colors like your item in the blue box. Walk up and point at the tag under it."
@@ -845,15 +873,16 @@ function drawColor(boxes) {
 }
 function hint(best) {
   drawBoxes(null, best, false); buzz([40]); // short tap: close, not sure yet
-  setState("scan", "Maybe here", `Possible tag ${q(best.text)}. Hold steady on it.`);
+  setState("scan", "Maybe here", /^label /.test(best.text) ? `Package might be it: ${q(best.text.slice(6))}. Get closer to the name.` : `Possible tag ${q(best.text)}. Hold steady on it.`);
 }
 function found(snap, best, second, strong, code) {
   paused = true; buzz([150, 80, 150]);
-  const byCode = /^barcode/.test(best.text), hadCode = codeFor(nameVal());
+  const byCode = /^barcode/.test(best.text), byLabel = /^label /.test(best.text), hadCode = codeFor(nameVal());
   if (code && !byCode) learnCode(nameVal(), code);
   frozen.width = snap.width; frozen.height = snap.height; frozen.getContext("2d").drawImage(snap, 0, 0); frozen.style.display = "block";
   drawBoxes(snap, best, true);
-  let msg = byCode ? `Barcode number matches. Your item sits right above this tag. Slot looks empty? Check behind the front row.`
+  let msg = byLabel ? `The package reads ${q(best.text.slice(6))}. That's your item, in the box.`
+    : byCode ? `Barcode number matches. Your item sits right above this tag. Slot looks empty? Check behind the front row.`
     : `Tag reads ${q(best.text)}. Your item sits right above it. Slot looks empty? Check behind the front row.`;
   if (code && !byCode && !sameCode(code, hadCode)) msg += ` <b>Barcode learned</b> (${esc(code)}): next time it finds this one by number.`;
   if (second && best.score - second.score < 0.15 && second.text !== best.text) msg += ` Look-alike nearby: ${q(second.text)}.`;
@@ -993,7 +1022,11 @@ function parseItemScreen(r) {
   const title = [];
   for (let i = sizeAt - 1; i >= 0 && title.length < 3; i--) { const l = r.lines[i]; if (!ok(l) || (title.length && l.h < title[0].h * 0.75)) break; title.unshift(l); }
   const sizeTxt = sizeAt >= 0 ? (r.lines[sizeAt].t.match(SIZE_RE) || [""])[0] : "";
-  const best = title.length ? cleanName(title.map(l => l.t).join(" ") + (sizeTxt ? " " + sizeTxt : "")) : "";
+  let best = title.length ? cleanName(title.map(l => l.t).join(" ") + (sizeTxt ? " " + sizeTxt : "")) : "";
+  if (!best && !/\$/.test(r.full)) { // a photo of the product itself, not a Dasher screen
+    const big = r.lines.filter(l => l.conf > 50 && (l.t.match(/[A-Za-z]{2,}/g) || []).length >= 1 && l.t.length <= 40).sort((a, b) => b.h - a.h).slice(0, 3).sort((a, b) => a.b.y0 - b.b.y0);
+    best = cleanName(big.map(l => l.t).join(" "));
+  }
   const options = [best, ...r.lines.filter(ok).sort((a, b) => b.h - a.h || b.t.length - a.t.length).map(l => cleanName(l.t))]
     .filter(Boolean).filter((t, i, a) => a.indexOf(t) === i).slice(0, 5);
   const pm = sizeAt >= 0 ? r.lines[sizeAt].t.match(/\$\s?(\d+(?:\.\d{2})?)/) : null;
