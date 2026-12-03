@@ -683,12 +683,18 @@ $("resumeBtn").onclick = () => {
   finishAuto(""); $("undoBtn").hidden = true;
   if (order.length && order[current] && order[current].status && sameItem(order[current].name, nameVal())) { $("resumeBtn").textContent = "Keep scanning"; if (nextItem()) return; } frozen.style.display = "none"; clearOverlay(); $("resumeBtn").hidden = true; $("pauseBtn").hidden = false; paused = false; loop(); };
 
+// How sure a tag match must be. On real Fry's and Sprouts tags: right tag 0.74-0.90, closest look-alike 0.48.
+const MATCH_AT = 0.6, MAYBE_AT = 0.5;
+
 // ---------- Barcode memory ----------
 // Once a tag is confirmed by name, remember its barcode number for that item. Next time, match the number instead:
 // "A 0030521041638" (Kroger/Fry's), "007-87325-20073" (Sprouts), or the barcode itself where the phone can decode it.
 const codeKey = n => n.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 const loadCodes = () => { try { return JSON.parse(localStorage.getItem("ss-codes") || "{}"); } catch { return {}; } };
-const codeFor = n => n ? loadCodes()[codeKey(n)] || "" : "";
+function codeFor(n) {
+  if (!n) return ""; const m = loadCodes(); if (m[codeKey(n)]) return m[codeKey(n)];
+  const k = Object.keys(m).find(x => sameItem(x, n)); return k ? m[k] : ""; // same item, worded a little differently
+}
 function learnCode(n, code) { if (!n || !code) return; const m = loadCodes(); m[codeKey(n)] = code; try { localStorage.setItem("ss-codes", JSON.stringify(m)); } catch {} }
 const bareCode = t => String(t).replace(/\D/g, "").replace(/^0+/, "");
 function sameCode(a, b) { // ignore leading zeros and a missing check digit on one side
@@ -765,8 +771,8 @@ async function loop() {
       }
       const res = TagMatch.find(name, tagWords);
       const best = res[0];
-      if (best && best.score >= 0.7) { const code = await codeNear(snap, tagWords, best.box); found(snap, best, res[1], true, code); break; }
-      if (best && best.score >= 0.5) { hint(best); continue; }
+      if (best && best.score >= MATCH_AT) { const code = await codeNear(snap, tagWords, best.box); found(snap, best, res[1], true, code); break; }
+      if (best && best.score >= MAYBE_AT) { hint(best); continue; }
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
       clearOverlay(); if (colorPicks.length) drawColor(colorPicks);
       setState("scan", "Scanning", (colorPicks.length && !bands.length ? "Colors like your item in the blue box. Walk up and point at the tag under it."
