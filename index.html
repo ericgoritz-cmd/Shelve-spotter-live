@@ -552,7 +552,23 @@ function shareSpot(rec) {
   if (sb && sbUser) sb.from("spots").insert({ store: e.store, item: e.item, item_key: itemKey(e.item), cat: e.cat || null, aisle: e.aisle || null,
       zone: e.zone || null, level: e.level || null, note: e.note || null, price: e.price, status }).select("id")
     .then(({ data, error }) => { if (error) setState("stop", "Saved on this phone only", "Couldn't share it with the team: " + esc(error.message));
-      else { rec.sharedId = data && data[0] && data[0].id; delete teamCache[e.store]; fetchTeam(e.store); } });
+      else { rec.sharedId = data && data[0] && data[0].id; markUploaded([e]); delete teamCache[e.store]; fetchTeam(e.store); } });
+}
+const sameEntry = (a, b) => a.at === b.at && a.store === b.store && a.item === b.item;
+function markUploaded(list) { const m = loadMap(); for (const x of m) if (list.some(e => sameEntry(x, e))) x.up = true; saveMap(m); }
+// Spots saved on this phone before signing in (or while offline): send them up once you're signed in.
+let uploading = false;
+async function uploadBacklog() {
+  if (!sb || !sbUser || uploading) return; uploading = true;
+  try {
+    const old = Date.now() - 18 * 3600e3;
+    const todo = loadMap().filter(e => !e.up && e.store && e.store.length >= 3 && itemKey(e.item || "").length >= 2 && !(e.status === "out" && e.at < old)); // stale "out" marks don't matter any more
+    if (!todo.length) return;
+    const rows = todo.map(e => ({ store: e.store, item: e.item, item_key: itemKey(e.item), cat: e.cat || null, aisle: (e.aisle || "").slice(0, 20) || null, zone: (e.zone || "").slice(0, 40) || null,
+      level: (e.level || "").slice(0, 20) || null, note: (e.note || "").slice(0, 200) || null, price: e.price || null, status: e.status || "found", created_at: new Date(e.at).toISOString() }));
+    const { error } = await sb.from("spots").insert(rows);
+    if (!error) { markUploaded(todo); for (const k in teamCache) delete teamCache[k]; $("teamLine").textContent += " Sent up " + todo.length + " spot" + (todo.length > 1 ? "s" : "") + " saved on this phone earlier."; }
+  } finally { uploading = false; }
 }
 // The shelf we already know for this item at this store (yours first, then the team's), if any.
 function knownLevel(n) {
@@ -596,9 +612,9 @@ async function initTeam() {
       sc.src = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); });
     sb = window.supabase.createClient(CONFIG.supabaseUrl, CONFIG.supabaseKey, { auth: { persistSession: true, detectSessionInUrl: true } });
     const { data } = await sb.auth.getSession(); sbUser = data.session ? data.session.user : null;
-    sb.auth.onAuthStateChange((_e, sess) => { sbUser = sess ? sess.user : null; for (const k in teamCache) delete teamCache[k]; teamUI(); lastHintFor = null; });
+    sb.auth.onAuthStateChange((_e, sess) => { sbUser = sess ? sess.user : null; for (const k in teamCache) delete teamCache[k]; teamUI(); lastHintFor = null; setTimeout(uploadBacklog, 500); });
   } catch { sb = null; }
-  teamUI();
+  teamUI(); setTimeout(uploadBacklog, 1000);
 }
 initTeam();
 $("teamSend").onclick = async () => {
