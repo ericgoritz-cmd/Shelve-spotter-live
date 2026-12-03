@@ -792,7 +792,7 @@ async function readImage(file) {
 }
 function parseLoc(text) {
   const g = re => (text.match(re) || [])[1];
-  return { aisle: g(/\bAISLE\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{0,4})\b/i) || null, side: (g(/\b(LEFT|RIGHT)\b/i) || "").toLowerCase() || null,
+  return { aisle: g(/\bAISLE\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{0,4})\b/i) || null, side: ((g(/\b(LEFT|RIGHT)\b/i) || "").toLowerCase() || { L: "left", R: "right" }[(g(/(?:^|\|)\s*([LR])\s*-\s*BAY/i) || "").toUpperCase()]) || null,
     bay: +g(/\bBAY\s*[:#]?\s*(\d{1,2})\b/i) || 0, shelf: +g(/\bSHELF\s*[:#]?\s*(\d{1,2})\b/i) || 0 };
 }
 const isColdText = t => /dairy|frozen|freezer|fridge|refrigerat|deli\b|cooler/i.test(t);
