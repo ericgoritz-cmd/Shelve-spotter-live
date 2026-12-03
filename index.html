@@ -712,21 +712,29 @@ const MATCH_AT = 0.6, MAYBE_AT = 0.5;
 // BUSH'S on one can and BLACK BEANS on the can next to it from adding up to a match.
 function labelMatch(name, words) {
   const toks = TagMatch.itemTokens(name); if (toks.length < 2) return null;
-  const ws = words.filter(w => (w.conf == null || w.conf > 50) && /[A-Za-z]{2,}/.test(w.text))
+  const wt = t => Math.min(10, t.length); // longer words say more ("CRANBERRY" over "BEST")
+  const total = toks.reduce((a, t) => a + wt(t), 0);
+  const ws = words.filter(w => (w.conf == null || w.conf > 50) && /[A-Za-z]{3,}/.test(w.text))
     .map(w => ({ ...w, T: w.text.toUpperCase().replace(/[’']/g, "").replace(/[^A-Z0-9]/g, "") }));
   let best = null;
-  for (const b of ws) {
-    if (TagMatch.tokScore(toks[0], b.T) < 0.6) continue; // the brand
-    const h = b.y1 - b.y0, cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, R = Math.max(h * 6, b.x1 - b.x0);
+  // Anchor on any word of the name: brand logos (Ocean Spray, Del Monte) are script the reader often can't read.
+  for (const a of ws) {
+    if (!toks.some(t => TagMatch.tokScore(t, a.T) >= 0.6)) continue;
+    const h = a.y1 - a.y0, cx = (a.x0 + a.x1) / 2, cy = (a.y0 + a.y1) / 2, R = Math.max(h * 6, (a.x1 - a.x0) * 1.2);
     const near = ws.filter(w => Math.abs((w.x0 + w.x1) / 2 - cx) < R && Math.abs((w.y0 + w.y1) / 2 - cy) < R);
-    let got = 0; const hit = [b];
+    let got = 0; const hit = [];
     for (const t of toks) { let s = 0, bw = null; for (const w of near) { const v = TagMatch.tokScore(t, w.T); if (v > s) { s = v; bw = w; } }
-      if (s >= 0.6) { got += s; if (bw && !hit.includes(bw)) hit.push(bw); } }
-    // Big words on the package that aren't in the name (PINTO when you want BLACK) point to a different variety.
-    const odd = near.filter(w => !hit.includes(w) && w.T.length >= 4 && (w.y1 - w.y0) >= h * 0.6 && (w.conf == null || w.conf > 70) && /[AEIOUY]/.test(w.T)
+      if (s >= 0.6) { got += s * wt(t); if (bw && !hit.includes(bw)) hit.push(bw); } }
+    if (hit.length < 2) continue; // one word alone ("BEANS") is not enough
+    // Big words on the package that aren't in the name (PINTO when you want BLACK, GOYA when you want BUSH'S) point elsewhere.
+    const mh = Math.max(...hit.map(w => w.y1 - w.y0));
+    const odd = near.filter(w => !hit.includes(w) && w.T.length >= 4 && (w.y1 - w.y0) >= mh * 0.6 && (w.conf == null || w.conf > 70) && /[AEIOUY]/.test(w.T)
       && !toks.some(t => TagMatch.tokScore(t, w.T) >= 0.6)).length;
-    const score = got / toks.length - Math.min(0.2, odd * 0.08);
-    if (!best || score > best.score) best = { score, text: hit.map(w => w.text).join(" "),
+    const score = got / total - Math.min(0.2, odd * 0.08);
+    // The words after the brand (JELLIED CRANBERRY SAUCE) are what set one can apart, and they're printed big and plain.
+    const vt = toks.slice(toks.length > 3 ? 2 : 1), vtot = vt.reduce((a, t) => a + wt(t), 0) || 1;
+    const vcov = vt.reduce((a, t) => a + (hit.some(w => TagMatch.tokScore(t, w.T) >= 0.6) ? wt(t) : 0), 0) / vtot;
+    if (!best || score > best.score) best = { score, vcov, odd, text: hit.map(w => w.text).join(" "),
       box: [Math.min(...hit.map(w => w.x0)), Math.min(...hit.map(w => w.y0)), Math.max(...hit.map(w => w.x1)), Math.max(...hit.map(w => w.y1))] };
   }
   return best;
@@ -819,9 +827,9 @@ async function loop() {
       const best = res[0];
       if (best && best.score >= MATCH_AT) { const code = await codeNear(snap, tagWords, best.box); found(snap, best, res[1], true, code); break; }
       const lab = labelMatch(name, words);
-      if (lab && lab.score >= 0.75) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
+      if (lab && (lab.score >= 0.6 || (lab.vcov >= 0.6 && !lab.odd && lab.score >= 0.4))) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
       if (best && best.score >= MAYBE_AT) { hint(best); continue; }
-      if (lab && lab.score >= 0.5) { hint({ ...lab, text: "label " + lab.text }); continue; }
+      if (lab && lab.score >= 0.4) { hint({ ...lab, text: "label " + lab.text }); continue; }
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
       clearOverlay(); if (colorPicks.length) drawColor(colorPicks);
       setState("scan", "Scanning", (colorPicks.length && !bands.length ? "Colors like your item in the blue box. Walk up and point at the tag under it."
@@ -1093,6 +1101,21 @@ try { if (localStorage.getItem("ss-mini")) setMini(true); } catch {}
 if (order[current] && sameItem(order[current].name, nameVal())) useItem(order[current]);
 
 $("shotBtn").onclick = () => $("shotInput").click();
+// A photo of the product itself: read it at a few sizes and keep the words that come back every time.
+// Big package lettering reads best when it's shrunk, so this finds words a single read misses.
+async function photoName(c) {
+  const seen = {};
+  for (const d of [700, 900]) {
+    const k = d / Math.max(c.width, c.height), s2 = document.createElement("canvas");
+    s2.width = Math.round(c.width * k); s2.height = Math.round(c.height * k); s2.getContext("2d").drawImage(c, 0, 0, s2.width, s2.height);
+    let data; try { data = await recognize(s2, "11"); } catch { continue; }
+    for (const w of data.words || []) {
+      const T = w.text.toUpperCase().replace(/[^A-Z]/g, ""); if (T.length < 4 || w.confidence < 70) continue;
+      const e = seen[T] || (seen[T] = { T, n: 0, h: 0, y: 0 }); e.n++; e.h = Math.max(e.h, (w.bbox.y1 - w.bbox.y0) / k); e.y = w.bbox.y0 / k;
+    }
+  }
+  return Object.values(seen).filter(e => e.n >= 2).sort((a, b) => b.h - a.h).slice(0, 4).sort((a, b) => a.y - b.y).map(e => e.T).join(" ");
+}
 $("shotInput").onchange = async e => {
   const files = [...e.target.files]; e.target.value = ""; if (!files.length || !ocr) return;
   $("shotBtn").textContent = "Reading…";
@@ -1107,7 +1130,13 @@ $("shotInput").onchange = async e => {
           if (!have) { order.push(it); added++; }
           else if (!have.price && it.price) Object.assign(have, { name: it.name, price: it.price, pic: it.pic }); // was cut off at the bottom of the last screenshot
         }
-      } else single = parseItemScreen(r);
+      } else {
+        single = parseItemScreen(r);
+        if (!/\$/.test(r.full) && r.c.height / r.c.width < 1.6) { // a camera photo, not a Dasher screen
+          const pn = await photoName(r.c);
+          if (pn) { single.name = cleanName(pn); single.options = [single.name, ...single.options.filter(o => o !== single.name)].slice(0, 5); single.photo = true; }
+        }
+      }
     } catch {}
   }
   $("shotBtn").textContent = "Order screenshot";
@@ -1120,6 +1149,7 @@ $("shotInput").onchange = async e => {
     single.options.forEach(t => { const b = document.createElement("button"); b.type = "button"; b.className = "pick"; b.textContent = t;
       b.onclick = () => { $("itemName").value = t; try { localStorage.setItem("ss-item", t); } catch {} }; picks.appendChild(b); });
     picks.hidden = single.options.length < 2;
+    if (single.photo) { setMini(false); setState("", "Read from the photo", `It read ${q(single.name)}. Not quite right? Tap a better guess below the name, or type it (e.g. Jellied Cranberry Sauce).`); }
   } else setState("", "Type the name", "Couldn't read that screenshot. Try the item's own screen or the To shop list.");
   if (paused && $("resumeBtn").hidden === false) $("resumeBtn").click();
 };
