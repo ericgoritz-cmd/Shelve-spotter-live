@@ -342,7 +342,7 @@ const ColorMatch = (() => {
   // Camera view: product-shaped patches at a few sizes. A patch needs a fair share of real colour to count.
   function scan(px, w, h, target) {
     const out = [], need = Math.max(0.2, target.chroma * 0.5);
-    for (const f of [0.16, 0.24, 0.34, 0.5]) {
+    for (const f of [0.1, 0.16, 0.24, 0.34, 0.5]) {
       const s = Math.round(h * f), sw = Math.max(6, Math.round(s * (target.aspect || 1))), st = Math.max(3, Math.round(Math.min(s, sw) / 3));
       for (let y = 0; y + s <= h; y += st) for (let x = 0; x + sw <= w; x += st) {
         const g = layered(px, w, x, y, x + sw, y + s, 1); if (g && g.chroma >= need) out.push({ score: lsim(g, target), box: [x, y, x + sw, y + s] });
@@ -352,7 +352,7 @@ const ColorMatch = (() => {
     out.sort((a, b) => b.score - a.score);
     const med = out[Math.floor(out.length / 2)].score, picks = [];
     const overlap = (a, b) => !(a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1]);
-    for (const o of out) { if (o.score < out[0].score - 0.06 || picks.length >= 3) break; if (!picks.some(p => overlap(p.box, o.box))) picks.push(o); }
+    for (const o of out) { if (o.score < Math.max(0.6, out[0].score - 0.12) || picks.length >= 5) break; /* generous: every spot roughly the right colours */ if (!picks.some(p => overlap(p.box, o.box))) picks.push(o); }
     return { ...out[0], lift: out[0].score - med, picks };
   }
   return { fromPhoto, scan, sim };
@@ -802,7 +802,7 @@ async function codeNear(snap, box) {
 // Runs five times a second on a tiny copy of the camera view, separately from the slow reading, so the blue box
 // follows you as you sweep. It also notices when the camera is held still, which is when reading is worth doing.
 const colorlay = $("colorlay"), tiny = document.createElement("canvas");
-let colorSpot = null, still = 0, prevThumb = null, colorTicking = false; // colorSpot.box is in fractions of the frame
+let colorSpots = [], prevSpots = [], still = 0, prevThumb = null, colorTicking = false, spotTurn = 0; // boxes in fractions of the frame
 const iou = (a, b) => { const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
   const i = ix * iy; return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i || 1); };
 function colorTick() {
@@ -813,23 +813,25 @@ function colorTick() {
     const th = new Uint8Array(Math.ceil(px.length / 64)); let diff = 0;
     for (let i = 0, j = 0; i < px.length; i += 64, j++) { th[j] = (px[i] + px[i + 1] + px[i + 2]) / 3; if (prevThumb) diff += Math.abs(th[j] - prevThumb[j]); }
     still = prevThumb && diff / th.length < 10 ? still + 1 : 0; prevThumb = th;
-    let spot = null;
+    let spots = [];
     if (colorTarget) { const r = ColorMatch.scan(px, tiny.width, tiny.height, colorTarget);
-      if (r && r.score >= 0.6 && r.lift >= 0.3) spot = r.box.map((v, i) => v / (i % 2 ? tiny.height : tiny.width)); }
-    // A spot counts once it shows up two ticks running; it's smoothed so the box doesn't jitter.
-    colorSpot = !spot ? null : colorSpot && iou(spot, colorSpot.box) > 0.3
-      ? { box: spot.map((v, i) => (v + colorSpot.box[i]) / 2), hits: colorSpot.hits + 1 } : { box: spot, hits: 1 };
-    drawColorSpot();
-  } else if (colorlay.width) { colorlay.width = 0; colorSpot = null; }
+      if (r && r.score >= 0.6) spots = r.picks.map(p => p.box.map((v, i) => v / (i % 2 ? tiny.height : tiny.width))); }
+    // Generous: every roughly-matching spot gets a box. A spot shows once it's there two ticks running (no flicker),
+    // averaged with where it was so the box doesn't jitter.
+    colorSpots = spots.map(b => { const o = prevSpots.find(q => iou(q, b) > 0.3); return o && b.map((v, i) => (v + o[i]) / 2); }).filter(Boolean);
+    prevSpots = spots; drawColorSpot();
+  } else if (colorlay.width) { colorlay.width = 0; colorSpots = []; prevSpots = []; }
   setTimeout(colorTick, 200);
 }
-const colorBox = () => colorSpot && colorSpot.hits > 1 ? colorSpot.box : null;
+// The box to read next: each pause reads a different one, so whichever box holds the real item gets checked.
+const colorBox = () => colorSpots.length ? colorSpots[spotTurn++ % colorSpots.length] : null;
 function drawColorSpot() {
   colorlay.width = colorlay.clientWidth * devicePixelRatio; colorlay.height = colorlay.clientHeight * devicePixelRatio;
-  const b = colorBox(); if (!b) return;
+  if (!colorSpots.length) return;
   const g = colorlay.getContext("2d"); g.scale(devicePixelRatio, devicePixelRatio);
-  const vw = video.videoWidth, vh = video.videoHeight, m = mapper(vw, vh), [x0, y0] = m(b[0] * vw, b[1] * vh), [x1, y1] = m(b[2] * vw, b[3] * vh);
-  g.strokeStyle = "#3fd0ff"; g.lineWidth = 3; g.setLineDash([6, 6]); g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+  const vw = video.videoWidth, vh = video.videoHeight, m = mapper(vw, vh);
+  g.strokeStyle = "#3fd0ff"; g.lineWidth = 3; g.setLineDash([6, 6]);
+  for (const b of colorSpots) { const [x0, y0] = m(b[0] * vw, b[1] * vh), [x1, y1] = m(b[2] * vw, b[3] * vh); g.strokeRect(x0, y0, x1 - x0, y1 - y0); }
 }
 
 // ---------- Scan loop: read a frame, match, repeat ----------
@@ -844,7 +846,7 @@ async function loop() {
       if (!video.videoWidth) { await sleep(200); continue; }
       // A read takes a second or more on a phone, so only read when the camera is held still.
       if (still < 2 && Date.now() - lastRead < 1000) { // never wait more than a second: a slight hand shake still gets read
-        if (!/Maybe/.test($("state").textContent)) setState("scan", "Scanning", colorBox() ? "Blue box: colors like your item. Pause on it a moment." : "Sweep slowly, and pause a moment on each section.");
+        if (!/Maybe/.test($("state").textContent)) setState("scan", "Scanning", colorSpots.length ? "Blue boxes: colors like your item. Pause and it checks them one by one." : "Sweep slowly, and pause a moment on each section.");
         await sleep(120); continue;
       }
       lastRead = Date.now();
