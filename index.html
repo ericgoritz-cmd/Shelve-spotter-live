@@ -172,7 +172,7 @@ const CONFIG = { supabaseUrl: "", supabaseKey: "" };
 // Shelf-tag matcher: score OCR word clusters against an item name.
 // Shared by the page (inlined) and the node test.
 const TagMatch = (() => {
-  const STOP = new Set(["THE","AND","OF","WITH","FOR","IN","A","AN","BY","OR","TO","SOUP","CAN","PACK","EACH","OZ","LB","LBS","CT","FL","G","ML","PK","COUNT","OUNCE","OUNCES","PROOF","BOTTLE","BOTTLES","JAR","BOX","BAG","CANS","SIZE","VALUE","NEW"]);
+  const STOP = new Set(["THE","AND","OF","WITH","FOR","IN","A","AN","BY","OR","TO","SOUP","CAN","PACK","EACH","OZ","LB","LBS","CT","FL","G","ML","PK","COUNT","OUNCE","OUNCES","PROOF","BOTTLE","BOTTLES","JAR","BOX","BAG","CANS","SIZE","VALUE","NEW","UNIT","PRICE","PER","YOU","PAY","SAVE","RETAIL","REG","SALE","EACH","LIMIT","KROGER","FRYS","CARD","PRICES","DIGITAL","COUPON","FINAL","BUY","GET","FREE","WHEN","ITEM","ITEMS","OFF","ORGANIC","ORG"]);
   const norm = s => (s || "").toUpperCase().replace(/[’']/g, "").replace(/[^A-Z0-9.]+/g, " ").trim();
   const words = s => norm(s).split(/\s+/).filter(Boolean);
 
@@ -235,7 +235,7 @@ const TagMatch = (() => {
       const wgt = Math.min(t.length, 8); total += wgt;
       let best = 0, bi = -1;
       tagWords.forEach((tw, i) => { const s = tokScore(t, tw); if (s > best) { best = s; bi = i; } });
-      if (best > 0) { got += best * wgt; hits++; used.add(bi); if (ti === 0) brand = true; }
+      if (best > 0) { got += best * wgt; hits++; used.add(bi); if (ti <= 1) brand = true; }
     });
     if (!total) return null;
     const need = tokens.length === 1 ? 1 : 2;
@@ -654,11 +654,14 @@ async function loop() {
         tagWords = tagWords.concat(await readStrip(b, k));
       }
       if (!running || paused || nameVal() !== name) continue;
+      if (!tagWords.length) tagWords = words; // no price row found: use the whole frame
       const res = TagMatch.find(name, tagWords);
       const best = res[0];
       if (best && best.score >= 0.7) { found(snap, best, res[1], true); break; }
       if (best && best.score >= 0.5) { hint(best); continue; }
-      setState("scan", "Scanning", !bands.length ? "No shelf tags in view. Point at the price tags on the shelf edge." : "Sweep slowly along the tags. Hold steady for a second on each section.");
+      const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
+      setState("scan", "Scanning", (!bands.length ? "No price tags spotted. Point at the shelf edge and get a bit closer." : "Sweep slowly along the tags. Hold steady for a second on each section.")
+        + (seen ? "<br><small>Reading: " + esc(seen) + "</small>" : "<br><small>Can't read any words yet. Closer, or turn on the light.</small>"));
       clearOverlay();
     }
   } finally { looping = false; }
@@ -917,7 +920,7 @@ $("shotInput").onchange = async e => {
   if (paused && $("resumeBtn").hidden === false) $("resumeBtn").click();
 };
 }
-</script>}
 </script>
+
 </body>
 </html>
