@@ -306,11 +306,12 @@ const TagMatch = (() => {
 
 // Colour finder: compare the product photo's colours with patches of the camera view.
 const ColorMatch = (() => {
-  const B = 26; // 12 hues x 2 strengths, black, grey. Plain white (backgrounds, shelf edges) is left out.
+  // Only real colours count: 12 hues x 2 strengths. Grey, black and white (shelf edges, shadows, walls,
+  // can tops, dark screen corners) are left out, or they match everything.
+  const B = 24;
   function bin(r, g, b) {
     const mx = Math.max(r, g, b), mn = Math.min(r, g, b), v = mx / 255, s = mx ? (mx - mn) / mx : 0;
-    if (v < 0.2) return 24;
-    if (s < 0.2) return v > 0.85 ? -1 : 25;
+    if (v < 0.22 || s < 0.25) return -1;
     const d = mx - mn; let h = mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
     return (Math.floor(h * 2) % 12) * 2 + (s > 0.6 ? 1 : 0);
   }
@@ -319,31 +320,31 @@ const ColorMatch = (() => {
     for (let y = y0; y < y1; y += step) for (let x = x0; x < x1; x += step) {
       const i = (y * w + x) * 4, k = bin(px[i], px[i + 1], px[i + 2]); all++; if (k < 0) continue; h[k]++; n++;
     }
-    if (n < all * 0.3) return null; // mostly plain white: nothing to compare
-    for (let k = 0; k < B; k++) h[k] /= n; return h;
+    if (!n) return null;
+    for (let k = 0; k < B; k++) h[k] /= n; h.chroma = n / all; return h;
   }
   const sim = (a, b) => { let s = 0; for (let k = 0; k < B; k++) s += Math.min(a[k], b[k]); return s; };
-  // Product photo: drop the outer 8% (frame and background).
-  // A colour mix for the whole thing plus its top, middle and bottom thirds (layout tells look-alike boxes apart).
   function layered(px, w, x0, y0, x1, y1, step) {
     const t = (y1 - y0) / 3, all = sig(px, w, x0, y0, x1, y1, step); if (!all) return null;
-    return [all, ...[0, 1, 2].map(i => sig(px, w, x0, Math.round(y0 + t * i), x1, Math.round(y0 + t * (i + 1)), step) || all)];
+    const out = [all, ...[0, 1, 2].map(i => sig(px, w, x0, Math.round(y0 + t * i), x1, Math.round(y0 + t * (i + 1)), step) || all)];
+    out.chroma = all.chroma; return out;
   }
   const lsim = (a, b) => 0.4 * sim(a[0], b[0]) + 0.2 * (sim(a[1], b[1]) + sim(a[2], b[2]) + sim(a[3], b[3]));
-  // Product photo: find the product (not plain white), keep its shape for the search.
+  // Product photo: find the product (anything that isn't plain white), keep its shape for the search.
   function fromPhoto(px, w, h) {
     let x0 = w, y0 = h, x1 = 0, y1 = 0; const m = Math.round(w * 0.06);
-    for (let y = m; y < h - m; y++) for (let x = m; x < w - m; x++) { const i = (y * w + x) * 4; if (bin(px[i], px[i + 1], px[i + 2]) >= 0) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
+    for (let y = m; y < h - m; y++) for (let x = m; x < w - m; x++) { const i = (y * w + x) * 4, r = px[i], g = px[i + 1], b = px[i + 2];
+      if (Math.min(r, g, b) < 225) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
     if (x1 - x0 < 8 || y1 - y0 < 8) { x0 = m; y0 = m; x1 = w - m; y1 = h - m; }
     const t = layered(px, w, x0, y0, x1 + 1, y1 + 1, 1); if (t) t.aspect = Math.min(1.6, Math.max(0.35, (x1 - x0) / (y1 - y0))); return t;
   }
-  // Camera view: square patches at two sizes. Returns the best patch and how much it stands out.
+  // Camera view: product-shaped patches at a few sizes. A patch needs a fair share of real colour to count.
   function scan(px, w, h, target) {
-    const out = [];
+    const out = [], need = Math.max(0.2, target.chroma * 0.5);
     for (const f of [0.16, 0.24, 0.34, 0.5]) {
       const s = Math.round(h * f), sw = Math.max(6, Math.round(s * (target.aspect || 1))), st = Math.max(3, Math.round(Math.min(s, sw) / 3));
       for (let y = 0; y + s <= h; y += st) for (let x = 0; x + sw <= w; x += st) {
-        const g = layered(px, w, x, y, x + sw, y + s, 1); if (g) out.push({ score: lsim(g, target), box: [x, y, x + sw, y + s] });
+        const g = layered(px, w, x, y, x + sw, y + s, 1); if (g && g.chroma >= need) out.push({ score: lsim(g, target), box: [x, y, x + sw, y + s] });
       }
     }
     if (!out.length) return null;
@@ -902,14 +903,19 @@ async function readStrip(b, k) {
 
 
 // Coarse step: where on screen the colours look like the item's picture. The tag or barcode confirms it up close.
-const small = document.createElement("canvas");
+const small = document.createElement("canvas"); let lastColor = null;
 function colorLook(src) {
   if (!colorTarget) return [];
   small.width = 200; small.height = Math.round(src.height * 200 / src.width);
   const g = small.getContext("2d", { willReadFrequently: true }); g.drawImage(src, 0, 0, small.width, small.height);
   const r = ColorMatch.scan(g.getImageData(0, 0, small.width, small.height).data, small.width, small.height, colorTarget);
-  if (!r || r.score < 0.6 || r.lift < 0.3) return []; // only when one spot clearly stands out
-  const k = src.width / 200; return r.picks.map(p => p.box.map(v => v * k));
+  if (!r || r.score < 0.6 || r.lift < 0.3) { lastColor = null; return []; } // only when one spot clearly stands out
+  const k = src.width / 200, boxes = r.picks.map(p => p.box.map(v => v * k));
+  // Show it only if the same spot came out on top last pass too: no boxes jumping around the screen.
+  const iou = (a, b) => { const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+    const i = ix * iy; return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i); };
+  const steady = lastColor && iou(lastColor, boxes[0]) > 0.3; lastColor = boxes[0];
+  return steady ? boxes : [];
 }
 function drawColor(boxes) {
   const g = overlay.getContext("2d"), d = devicePixelRatio; g.save(); g.scale(d, d); const m = mapper();
