@@ -60,6 +60,10 @@ input[type=file] { display: none; }
 .sheet .chip[aria-pressed="true"] { background: var(--tag); border-color: var(--tag); color: var(--tag-ink); }
 .sheet input { font: 16px var(--body); padding: 10px; border-radius: 8px; border: 1.5px solid var(--line); background: #f3f5f4; color: var(--ink); }
 .sheet .note { margin: 0; color: var(--muted); font-size: .85rem; }
+.fold { flex: none; min-width: 44px; min-height: 44px; border-radius: 8px; border: 1.5px solid var(--line); background: #f3f5f4; color: var(--ink); font: 800 .85rem var(--body); padding: 0 8px; white-space: nowrap; }
+.top.mini .card > :not(:first-child) { display: none; }
+.top.mini .card { padding-top: 6px; padding-bottom: 6px; }
+.top.mini .pic { width: 44px; height: 44px; }
 .list { display: grid; gap: 4px; max-height: 34vh; overflow-y: auto; }
 .list-head { display: flex; justify-content: space-between; align-items: center; font-size: .9rem; }
 .linkbtn { background: none; border: 0; color: var(--muted); text-decoration: underline; font: inherit; padding: 6px; min-height: 36px; }
@@ -87,6 +91,7 @@ input[type=file] { display: none; }
       <button class="pic" id="pic" type="button" aria-label="Show the item picture bigger" hidden></button>
       <input class="name" id="itemName" type="text" autocomplete="off" placeholder="Item name, e.g. Campbell's Chicken Noodle 10.75 oz" aria-label="Item name">
       <span class="aisle" id="aisle" hidden></span>
+      <button class="fold" id="foldBtn" type="button" aria-expanded="true" aria-label="Hide the list so you can see the camera">&#9650;</button>
     </div>
     <div class="picks" id="picks" hidden></div>
     <div class="card-row">
@@ -1028,10 +1033,20 @@ function drawList() {
   });
   const cur = rows.children[current]; if (cur) cur.scrollIntoView({ block: "nearest" });
 }
-function selectItem(i) { current = i; saveOrder(); useItem(order[i]); drawList(); if (paused && !$("resumeBtn").hidden) $("resumeBtn").click(); }
+// Fold the top panel down to one bar (picture, name, aisle) so the camera has the screen.
+function setMini(on) {
+  document.querySelector(".top").classList.toggle("mini", on);
+  const left = order.filter(it => !it.status).length;
+  $("foldBtn").innerHTML = on ? "&#9660;" + (order.length ? " " + left + " left" : "") : "&#9650;";
+  $("foldBtn").setAttribute("aria-expanded", String(!on));
+  $("foldBtn").setAttribute("aria-label", on ? "Show the order list and store" : "Hide the list so you can see the camera");
+  try { localStorage.setItem("ss-mini", on ? "1" : ""); } catch {}
+}
+$("foldBtn").onclick = () => setMini(!document.querySelector(".top").classList.contains("mini"));
+function selectItem(i) { current = i; saveOrder(); useItem(order[i]); drawList(); setMini(true); if (paused && !$("resumeBtn").hidden) $("resumeBtn").click(); }
 function markCurrent(status) {
   if (current < 0 || !order[current] || !sameItem(order[current].name, nameVal())) return;
-  order[current].status = status; saveOrder(); drawList();
+  order[current].status = status; saveOrder(); drawList(); if (document.querySelector(".top").classList.contains("mini")) setMini(true);
 }
 function nextItem() {
   const n = order.findIndex((it, i) => i > current && !it.status), first = order.findIndex(it => !it.status);
@@ -1040,6 +1055,7 @@ function nextItem() {
 }
 $("listClear").onclick = () => { if (!confirm("Clear this order list?")) return; order = []; current = -1; saveOrder(); drawList(); };
 drawList();
+try { if (localStorage.getItem("ss-mini")) setMini(true); } catch {}
 // Reloaded mid-shop? Bring back the item you were on, with its picture and aisle.
 if (order[current] && sameItem(order[current].name, nameVal())) useItem(order[current]);
 
