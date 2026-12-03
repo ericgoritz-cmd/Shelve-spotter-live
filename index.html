@@ -341,7 +341,7 @@ const ColorMatch = (() => {
   // Camera view: product-shaped patches at a few sizes. A patch needs a fair share of real colour to count.
   function scan(px, w, h, target) {
     const out = [], need = Math.max(0.2, target.chroma * 0.5);
-    for (const f of [0.16, 0.24, 0.34, 0.5]) {
+    for (const f of [0.06, 0.1, 0.16, 0.24, 0.34]) { // box heights as a share of the screen; small ones fit a can seen from a few feet back
       const s = Math.round(h * f), sw = Math.max(6, Math.round(s * (target.aspect || 1))), st = Math.max(3, Math.round(Math.min(s, sw) / 3));
       for (let y = 0; y + s <= h; y += st) for (let x = 0; x + sw <= w; x += st) {
         const g = layered(px, w, x, y, x + sw, y + s, 1); if (g && g.chroma >= need) out.push({ score: lsim(g, target), box: [x, y, x + sw, y + s] });
@@ -351,7 +351,7 @@ const ColorMatch = (() => {
     out.sort((a, b) => b.score - a.score);
     const med = out[Math.floor(out.length / 2)].score, picks = [];
     const overlap = (a, b) => !(a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1]);
-    for (const o of out) { if (o.score < out[0].score - 0.06 || picks.length >= 3) break; if (!picks.some(p => overlap(p.box, o.box))) picks.push(o); }
+    for (const o of out) { if (o.score - med < 0.2 || picks.length >= 8) break; if (!picks.some(p => overlap(p.box, o.box))) picks.push(o); } // every spot that clears the 20% bar
     return { ...out[0], lift: out[0].score - med, picks };
   }
   return { fromPhoto, scan, sim };
@@ -886,7 +886,7 @@ function colorLook(src) {
   small.width = 200; small.height = Math.round(src.height * 200 / src.width);
   const g = small.getContext("2d", { willReadFrequently: true }); g.drawImage(src, 0, 0, small.width, small.height);
   const r = ColorMatch.scan(g.getImageData(0, 0, small.width, small.height).data, small.width, small.height, colorTarget);
-  if (!r || r.score < 0.2 || r.lift < 0.2) return []; // fuzzy: roughly the right colours is enough // only when one spot clearly stands out
+  if (!r || r.score < 0.2 || r.lift < 0.2) return []; // fuzzy: roughly the right colours is enough
   const k = src.width / 200; return r.picks.map(p => p.box.map(v => v * k));
 }
 function drawColor(boxes) {
@@ -959,7 +959,7 @@ addEventListener("resize", () => { if (frozen.style.display === "block") clearOv
 // ---------- Item picture: cut the product photo out of the Dasher screenshot ----------
 function cropProduct(c, ls) {
   const W = c.width, H = c.height;
-  let y0 = 0, y1 = H, x1 = W;
+  let y0 = 0, y1 = H, x0 = 0, x1 = W;
   if (H / W > 1.6) { // a phone screenshot of Dasher's item screen
     const head = ls.find(l => /item details/i.test(l.text));
     const stock = ls.find(l => /in stock|out of stock|low stock/i.test(l.text));
@@ -967,19 +967,20 @@ function cropProduct(c, ls) {
     y0 = head ? head.bbox.y1 + H * 0.01 : H * 0.11;
     const below = stock || titleTop;
     y1 = below ? below.bbox.y0 - H * 0.03 : H * 0.47;
-    x1 = W * 0.62; // the main photo; Dasher shows the shopper photo peeking on the right
-    if (y1 - y0 < H * 0.1) { y0 = 0; y1 = H; x1 = W; }
+    x0 = W * 0.15; x1 = W * 0.85; // the product photo sits in the middle of the screen
+    if (y1 - y0 < H * 0.1) { y0 = 0; y1 = H; x0 = 0; x1 = W; }
   }
-  const o = document.createElement("canvas"), k = Math.min(1, 600 / Math.max(x1, y1 - y0));
-  o.width = Math.round(x1 * k); o.height = Math.round((y1 - y0) * k);
-  o.getContext("2d").drawImage(c, 0, y0, x1, y1 - y0, 0, 0, o.width, o.height);
+  const o = document.createElement("canvas"), k = Math.min(1, 600 / Math.max(x1 - x0, y1 - y0));
+  o.width = Math.round((x1 - x0) * k); o.height = Math.round((y1 - y0) * k);
+  o.getContext("2d").drawImage(c, x0, y0, x1 - x0, y1 - y0, 0, 0, o.width, o.height);
   return o.toDataURL("image/jpeg", 0.8);
 }
 let colorTarget = null;
 function setPic(url) {
   colorTarget = null;
-  if (url) { const im = new Image(); im.onload = () => { try { const c = document.createElement("canvas"); c.width = c.height = 120;
-    const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(im, 0, 0, 120, 120); colorTarget = ColorMatch.fromPhoto(g.getImageData(0, 0, 120, 120).data, 120, 120); } catch {} }; im.src = url; }
+  if (url) { const im = new Image(); im.onload = () => { try { const c = document.createElement("canvas"), k = 120 / Math.max(im.width, im.height);
+    c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); // keep its real shape
+    const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(im, 0, 0, c.width, c.height); colorTarget = ColorMatch.fromPhoto(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height); } catch {} }; im.src = url; }
   $("pic").hidden = !url;
   if (url) { $("pic").style.backgroundImage = `url(${url})`; $("bigImg").src = url; }
   try { url ? localStorage.setItem("ss-pic", url) : localStorage.removeItem("ss-pic"); } catch {}
