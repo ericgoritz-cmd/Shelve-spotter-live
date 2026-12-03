@@ -794,6 +794,22 @@ async function codeNear(snap, words, box) {
   return bc ? bareCode(bc.code) : ""; // learn only from a decoded barcode: reading the small printed digits can get one wrong
 }
 
+// A word from the item's name (4+ letters, e.g. BEANS, CRANBERRY, CORN) read inside one of the colour boxes.
+function colorWord(name, words, boxes) {
+  if (!boxes.length) return null;
+  const toks = TagMatch.itemTokens(name).filter(t => t.length >= 4);
+  for (const b of boxes) {
+    const pad = (b[2] - b[0]) * 0.2;
+    for (const w of words) {
+      const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
+      if ((w.conf != null && w.conf < 50) || cx < b[0] - pad || cx > b[2] + pad || cy < b[1] - pad || cy > b[3] + pad) continue;
+      const T = w.text.toUpperCase().replace(/[’']/g, "").replace(/[^A-Z0-9]/g, "");
+      if (T.length >= 4 && toks.some(t => TagMatch.tokScore(t, T) >= 0.7)) return { score: 0.9, text: "label " + w.text, box: b };
+    }
+  }
+  return null;
+}
+
 // ---------- Scan loop: read a frame, match, repeat ----------
 let looping = false, colorStreak = 0, lastTop = null;
 const boxIoU = (a, b) => { const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
@@ -826,7 +842,12 @@ async function loop() {
       let data; try { data = await recognize(grab, "11"); } catch { await sleep(300); continue; }
       if (!running || paused || nameVal() !== name) continue;
       const words = (data.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox }));
-      // Labels on the bottles don't count. Only read the shelf-tag rows, enlarged so the small print is readable.
+      // Blue box + any word of the item's name inside it ("BEANS") = found. Checked before the slow price-tag reading.
+      const cw = colorWord(name, words, colorPicks);
+      if (cw) { found(snap, cw, null, true, ""); break; }
+      const lab = labelMatch(name, words);
+      if (lab && (lab.score >= 0.6 || (lab.vcov >= 0.6 && !lab.odd && lab.score >= 0.4))) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
+      // Then the shelf-tag rows, enlarged so the small print is readable.
       const bands = TagMatch.tagBands(words, grab.width, grab.height);
       let tagWords = [];
       for (const b of bands) {
@@ -842,8 +863,6 @@ async function loop() {
       const res = TagMatch.find(name, tagWords);
       const best = res[0];
       if (best && best.score >= MATCH_AT) { const code = await codeNear(snap, tagWords, best.box); found(snap, best, res[1], true, code); break; }
-      const lab = labelMatch(name, words);
-      if (lab && (lab.score >= 0.6 || (lab.vcov >= 0.6 && !lab.odd && lab.score >= 0.4))) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
       if (best && best.score >= MAYBE_AT) { hint(best); continue; }
       if (lab && lab.score >= 0.4) { hint({ ...lab, text: "label " + lab.text }); continue; }
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
