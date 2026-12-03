@@ -111,6 +111,7 @@ input[type=file] { display: none; }
     <div class="card-row">
       <button class="btn" id="shotBtn" type="button">Order screenshot</button>
       <button class="btn" id="torchBtn" type="button" hidden>Light off</button>
+      <button class="btn" id="zoomBtn" type="button" hidden>Zoom 1x</button>
     </div>
   </div>
   <input type="file" id="shotInput" accept="image/*" multiple>
@@ -675,10 +676,11 @@ $("itemName").addEventListener("input", () => { try { localStorage.setItem("ss-i
 $("startBtn").onclick = async () => {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: false,
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 } } }); // 4K where the phone allows: small print holds up from farther back
     video.srcObject = stream; await video.play();
     track = stream.getVideoTracks()[0];
-    try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.torch) $("torchBtn").hidden = false; } catch {}
+    try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.torch) $("torchBtn").hidden = false;
+      if (caps.zoom && caps.zoom.max >= 2) { zoomSteps = [1, 2, Math.min(3, caps.zoom.max)].filter((z, i, a) => z >= caps.zoom.min && a.indexOf(z) === i); $("zoomBtn").hidden = false; } } catch {}
     try { if (track.getCapabilities && track.getCapabilities().focusMode?.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
     $("start").hidden = true; $("pauseBtn").hidden = false;
     try { wake = await navigator.wakeLock?.request("screen"); } catch {}
@@ -688,6 +690,11 @@ $("startBtn").onclick = async () => {
   }
 };
 document.addEventListener("visibilitychange", async () => { if (document.visibilityState === "visible" && running) { try { wake = await navigator.wakeLock?.request("screen"); } catch {} } });
+let zoomSteps = [1], zoomAt = 0;
+$("zoomBtn").onclick = async () => {
+  zoomAt = (zoomAt + 1) % zoomSteps.length;
+  try { await track.applyConstraints({ advanced: [{ zoom: zoomSteps[zoomAt] }] }); $("zoomBtn").textContent = "Zoom " + zoomSteps[zoomAt] + "x"; } catch {}
+};
 $("torchBtn").onclick = async () => {
   torchOn = !torchOn;
   try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); $("torchBtn").textContent = torchOn ? "Light on" : "Light off"; }
@@ -820,6 +827,15 @@ async function loop() {
       // The package itself first: if the can or box already matches, skip the slow shelf-tag reading.
       const lab = labelMatch(name, words);
       if (labelFound(lab)) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
+      let lab2 = null;
+      if (colorPicks.length) {
+        const rw = await readRegion(colorPicks[0].map(v => v), k);
+        if (!running || paused || nameVal() !== name) continue;
+        lab2 = labelMatch(name, rw);
+        if (labelFound(lab2)) { found(snap, { ...lab2, text: "label " + lab2.text }, null, true, ""); break; }
+        const tg = TagMatch.find(name, rw)[0];
+        if (tg && tg.score >= MATCH_AT) { const code = await codeNear(snap, rw, tg.box); found(snap, tg, null, true, code); break; }
+      }
       // Labels on the bottles don't count. Only read the shelf-tag rows, enlarged so the small print is readable.
       const bands = TagMatch.tagBands(words, grab.width, grab.height);
       let tagWords = [];
@@ -837,10 +853,11 @@ async function loop() {
       const best = res[0];
       if (best && best.score >= MATCH_AT) { const code = await codeNear(snap, tagWords, best.box); found(snap, best, res[1], true, code); break; }
       if (best && best.score >= MAYBE_AT) { hint(best); continue; }
-      if (lab && lab.score >= 0.4) { hint({ ...lab, text: "label " + lab.text }); continue; }
+      const lb = [lab, lab2].filter(Boolean).sort((a, b) => b.score - a.score)[0];
+      if (lb && lb.score >= 0.4) { hint({ ...lb, text: "label " + lb.text }); continue; }
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
       clearOverlay(); if (colorPicks.length) drawColor(colorPicks);
-      setState("scan", "Scanning", (colorPicks.length && !bands.length ? "Colors like your item in the blue box. Walk up and point at the tag under it."
+      setState("scan", "Scanning", (colorPicks.length && !bands.length ? "Colors like your item in the blue box. Checking it… hold steady, or step a little closer."
         : !bands.length ? "No price tags spotted. Point at the shelf edge and get a bit closer." : "Get close: one or two tags across the screen. Hold steady a second on each.")
         + (seen ? "<br><small>Reading: " + esc(seen) + "</small>" : "<br><small>Can't read any words yet. Closer, or turn on the light.</small>"));
     }
@@ -848,6 +865,19 @@ async function loop() {
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const strip = document.createElement("canvas");
+// The spot the colours point to, cut from the full-sharpness camera frame and enlarged, with the shelf tag under it.
+// Lets you scan from a normal distance: the app zooms in on the likely package for you.
+const region = document.createElement("canvas");
+async function readRegion(b, k) {
+  const bw = b[2] - b[0], bh = b[3] - b[1];
+  const x0 = Math.max(0, b[0] - bw * 0.1), y0 = Math.max(0, b[1] - bh * 0.05), x1 = Math.min(grab.width, b[2] + bw * 0.1), y1 = Math.min(grab.height, b[3] + bh * 0.4);
+  const sx = x0 / k, sy = y0 / k, sw = (x1 - x0) / k, sh = (y1 - y0) / k, up = 1000 / Math.max(sw, sh);
+  region.width = Math.round(sw * up); region.height = Math.round(sh * up);
+  region.getContext("2d").drawImage(video, sx, sy, sw, sh, 0, 0, region.width, region.height);
+  let data; try { data = await recognize(region, "11"); } catch { return []; }
+  const f = k / up;
+  return (data.words || []).map(w => ({ text: w.text, conf: w.confidence, x0: w.bbox.x0 * f + x0, x1: w.bbox.x1 * f + x0, y0: w.bbox.y0 * f + y0, y1: w.bbox.y1 * f + y0 }));
+}
 async function readStrip(b, k) {
   // b is in grab coordinates; k = grab / video scale.
   const sx = b.x0 / k, sy = b.y0 / k, sw = (b.x1 - b.x0) / k, sh = (b.y1 - b.y0) / k;
