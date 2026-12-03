@@ -298,6 +298,58 @@ const TagMatch = (() => {
   return { find, itemTokens, sizesOf, tokScore, tagBands };
 })();
 
+// Colour finder: compare the product photo's colours with patches of the camera view.
+const ColorMatch = (() => {
+  const B = 26; // 12 hues x 2 strengths, black, grey. Plain white (backgrounds, shelf edges) is left out.
+  function bin(r, g, b) {
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), v = mx / 255, s = mx ? (mx - mn) / mx : 0;
+    if (v < 0.2) return 24;
+    if (s < 0.2) return v > 0.85 ? -1 : 25;
+    const d = mx - mn; let h = mx === r ? ((g - b) / d + 6) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return (Math.floor(h * 2) % 12) * 2 + (s > 0.6 ? 1 : 0);
+  }
+  function sig(px, w, x0, y0, x1, y1, step = 2) {
+    const h = new Float32Array(B); let n = 0, all = 0;
+    for (let y = y0; y < y1; y += step) for (let x = x0; x < x1; x += step) {
+      const i = (y * w + x) * 4, k = bin(px[i], px[i + 1], px[i + 2]); all++; if (k < 0) continue; h[k]++; n++;
+    }
+    if (n < all * 0.3) return null; // mostly plain white: nothing to compare
+    for (let k = 0; k < B; k++) h[k] /= n; return h;
+  }
+  const sim = (a, b) => { let s = 0; for (let k = 0; k < B; k++) s += Math.min(a[k], b[k]); return s; };
+  // Product photo: drop the outer 8% (frame and background).
+  // A colour mix for the whole thing plus its top, middle and bottom thirds (layout tells look-alike boxes apart).
+  function layered(px, w, x0, y0, x1, y1, step) {
+    const t = (y1 - y0) / 3, all = sig(px, w, x0, y0, x1, y1, step); if (!all) return null;
+    return [all, ...[0, 1, 2].map(i => sig(px, w, x0, Math.round(y0 + t * i), x1, Math.round(y0 + t * (i + 1)), step) || all)];
+  }
+  const lsim = (a, b) => 0.4 * sim(a[0], b[0]) + 0.2 * (sim(a[1], b[1]) + sim(a[2], b[2]) + sim(a[3], b[3]));
+  // Product photo: find the product (not plain white), keep its shape for the search.
+  function fromPhoto(px, w, h) {
+    let x0 = w, y0 = h, x1 = 0, y1 = 0; const m = Math.round(w * 0.06);
+    for (let y = m; y < h - m; y++) for (let x = m; x < w - m; x++) { const i = (y * w + x) * 4; if (bin(px[i], px[i + 1], px[i + 2]) >= 0) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
+    if (x1 - x0 < 8 || y1 - y0 < 8) { x0 = m; y0 = m; x1 = w - m; y1 = h - m; }
+    const t = layered(px, w, x0, y0, x1 + 1, y1 + 1, 1); if (t) t.aspect = Math.min(1.6, Math.max(0.35, (x1 - x0) / (y1 - y0))); return t;
+  }
+  // Camera view: square patches at two sizes. Returns the best patch and how much it stands out.
+  function scan(px, w, h, target) {
+    const out = [];
+    for (const f of [0.16, 0.24, 0.34, 0.5]) {
+      const s = Math.round(h * f), sw = Math.max(6, Math.round(s * (target.aspect || 1))), st = Math.max(3, Math.round(Math.min(s, sw) / 3));
+      for (let y = 0; y + s <= h; y += st) for (let x = 0; x + sw <= w; x += st) {
+        const g = layered(px, w, x, y, x + sw, y + s, 1); if (g) out.push({ score: lsim(g, target), box: [x, y, x + sw, y + s] });
+      }
+    }
+    if (!out.length) return null;
+    out.sort((a, b) => b.score - a.score);
+    const med = out[Math.floor(out.length / 2)].score, picks = [];
+    const overlap = (a, b) => !(a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1]);
+    for (const o of out) { if (o.score < out[0].score - 0.06 || picks.length >= 3) break; if (!picks.some(p => overlap(p.box, o.box))) picks.push(o); }
+    return { ...out[0], lift: out[0].score - med, picks };
+  }
+  return { fromPhoto, scan, sim };
+})();
+
 const $ = id => document.getElementById(id);
 const video = $("video"), overlay = $("overlay"), frozen = $("frozen");
 let ocr = null, stream = null, track = null, running = false, paused = false, torchOn = false, wake = null, lastBuzz = 0;
@@ -688,6 +740,8 @@ async function loop() {
       grab.width = Math.round(vw * k); grab.height = Math.round(vh * k);
       grab.getContext("2d").drawImage(video, 0, 0, grab.width, grab.height);
       const snap = document.createElement("canvas"); snap.width = grab.width; snap.height = grab.height; snap.getContext("2d").drawImage(grab, 0, 0);
+      const colorPicks = colorLook(grab);
+      if (colorPicks.length) { clearOverlay(); drawColor(colorPicks); }
       const known = codeFor(name);
       if (known) {
         const hit = (await barcodesIn(snap)).find(c => sameCode(c.code, known));
@@ -714,9 +768,10 @@ async function loop() {
       if (best && best.score >= 0.7) { const code = await codeNear(snap, tagWords, best.box); found(snap, best, res[1], true, code); break; }
       if (best && best.score >= 0.5) { hint(best); continue; }
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
-      setState("scan", "Scanning", (!bands.length ? "No price tags spotted. Point at the shelf edge and get a bit closer." : "Get close: one or two tags across the screen. Hold steady a second on each.")
+      clearOverlay(); if (colorPicks.length) drawColor(colorPicks);
+      setState("scan", "Scanning", (colorPicks.length && !bands.length ? "Colors like your item in the blue box. Walk up and point at the tag under it."
+        : !bands.length ? "No price tags spotted. Point at the shelf edge and get a bit closer." : "Get close: one or two tags across the screen. Hold steady a second on each.")
         + (seen ? "<br><small>Reading: " + esc(seen) + "</small>" : "<br><small>Can't read any words yet. Closer, or turn on the light.</small>"));
-      clearOverlay();
     }
   } finally { looping = false; }
 }
@@ -745,6 +800,22 @@ async function readStrip(b, k) {
 }
 
 
+// Coarse step: where on screen the colours look like the item's picture. The tag or barcode confirms it up close.
+const small = document.createElement("canvas");
+function colorLook(src) {
+  if (!colorTarget) return [];
+  small.width = 200; small.height = Math.round(src.height * 200 / src.width);
+  const g = small.getContext("2d", { willReadFrequently: true }); g.drawImage(src, 0, 0, small.width, small.height);
+  const r = ColorMatch.scan(g.getImageData(0, 0, small.width, small.height).data, small.width, small.height, colorTarget);
+  if (!r || r.score < 0.6 || r.lift < 0.3) return []; // only when one spot clearly stands out
+  const k = src.width / 200; return r.picks.map(p => p.box.map(v => v * k));
+}
+function drawColor(boxes) {
+  const g = overlay.getContext("2d"), d = devicePixelRatio; g.save(); g.scale(d, d); const m = mapper();
+  g.strokeStyle = "#3fd0ff"; g.lineWidth = 3; g.setLineDash([6, 6]);
+  for (const b of boxes) { const [x0, y0] = m(b[0], b[1]), [x1, y1] = m(b[2], b[3]); g.strokeRect(x0, y0, x1 - x0, y1 - y0); }
+  g.restore();
+}
 function hint(best) {
   drawBoxes(null, best, false);
   setState("scan", "Maybe here", `Possible tag ${q(best.text)}. Hold steady on it.`);
@@ -824,7 +895,11 @@ function cropProduct(c, ls) {
   o.getContext("2d").drawImage(c, 0, y0, x1, y1 - y0, 0, 0, o.width, o.height);
   return o.toDataURL("image/jpeg", 0.8);
 }
+let colorTarget = null;
 function setPic(url) {
+  colorTarget = null;
+  if (url) { const im = new Image(); im.onload = () => { try { const c = document.createElement("canvas"); c.width = c.height = 120;
+    const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(im, 0, 0, 120, 120); colorTarget = ColorMatch.fromPhoto(g.getImageData(0, 0, 120, 120).data, 120, 120); } catch {} }; im.src = url; }
   $("pic").hidden = !url;
   if (url) { $("pic").style.backgroundImage = `url(${url})`; $("bigImg").src = url; }
   try { url ? localStorage.setItem("ss-pic", url) : localStorage.removeItem("ss-pic"); } catch {}
