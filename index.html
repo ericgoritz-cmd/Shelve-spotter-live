@@ -172,7 +172,7 @@ const CONFIG = { supabaseUrl: "", supabaseKey: "" };
 // Shelf-tag matcher: score OCR word clusters against an item name.
 // Shared by the page (inlined) and the node test.
 const TagMatch = (() => {
-  const STOP = new Set(["THE","AND","OF","WITH","FOR","IN","A","AN","BY","OR","TO","SOUP","CAN","PACK","EACH","OZ","LB","LBS","CT","FL","G","ML","PK","COUNT","OUNCE","OUNCES","PROOF","BOTTLE","BOTTLES","JAR","BOX","BAG","CANS","SIZE","VALUE","NEW","UNIT","PRICE","PER","YOU","PAY","SAVE","RETAIL","REG","SALE","EACH","LIMIT","KROGER","FRYS","CARD","PRICES","DIGITAL","COUPON","FINAL","BUY","GET","FREE","WHEN","ITEM","ITEMS","OFF","ORGANIC","ORG","BEAUTY","GROCERY","DAIRY","FROZEN","PRODUCE","DELI","MEAT","BAKERY","PHARMACY","HBC","GM","HOUSEHOLD","CLEANING","PAPER","BABY","PET","LIQUOR","WINE","BEER","NATURAL","FOODS","SNACKS","BEVERAGE","BEVERAGES","FO"]);
+  const STOP = new Set(["THE","AND","OF","WITH","FOR","IN","A","AN","BY","OR","TO","SOUP","CAN","PACK","EACH","OZ","LB","LBS","CT","FL","G","ML","PK","COUNT","OUNCE","OUNCES","PROOF","BOTTLE","BOTTLES","JAR","BOX","BAG","CANS","SIZE","VALUE","NEW","UNIT","PRICE","PER","YOU","PAY","SAVE","RETAIL","REG","SALE","EACH","LIMIT","KROGER","FRYS","CARD","PRICES","DIGITAL","COUPON","FINAL","BUY","GET","FREE","WHEN","ITEM","ITEMS","OFF","ORGANIC","ORG","BEAUTY","GROCERY","DAIRY","FROZEN","PRODUCE","DELI","MEAT","BAKERY","PHARMACY","HBC","GM","HOUSEHOLD","CLEANING","PAPER","BABY","PET","LIQUOR","WINE","BEER","NATURAL","FOODS","SNACKS","BEVERAGE","BEVERAGES","FO","NBEST","CS","GLUTEN","HEALTHY","SAVINGS","VALID","THRU"]);
   const norm = s => (s || "").toUpperCase().replace(/[’']/g, "").replace(/[^A-Z0-9.]+/g, " ").trim();
   const words = s => norm(s).split(/\s+/).filter(Boolean);
 
@@ -180,7 +180,8 @@ const TagMatch = (() => {
     const out = [];
     const re = /(\d+(?:\.\d+)?)\s*(FL\s*OZ|FO|OZ|LBS?|CT|COUNT|PK|PACK|G|ML|L)\b/g;
     let m; const t = norm(s).replace(/(\d)\s*\b0[Z2]\b/g, "$1 OZ").replace(/(\d)(?:0Z|02|OZ)\b/g, "$1 OZ");
-    while ((m = re.exec(t))) out.push(parseFloat(m[1]));
+    const fam = u => /^(FL|FO)/.test(u) ? "OZ" : /^(CT|COUNT|PK|PACK)$/.test(u) ? "CT" : /^LB/.test(u) ? "LB" : u;
+    while ((m = re.exec(t))) out.push({ n: parseFloat(m[1]), u: fam(m[2].replace(/\s/g, "")) });
     return out;
   }
   function itemTokens(name) {
@@ -254,16 +255,17 @@ const TagMatch = (() => {
     // Tags are short ("PROPER TWELVE IRISH WHISKEY"), DoorDash names are long, so the tag side counts more.
     let score = 0.55 * tagCov + 0.45 * itemCov;
     if (!brand && tokens.length > 1) return null; // "IRISH WHISKEY" alone could be any bottle
-    score -= Math.min(0.3, variant * 0.1);
+    score -= Math.min(0.3, variant * (itemCov >= 0.95 ? 0.05 : 0.1)); // every item word is there: extra words are likely just description (HAWAII, BITES)
     if (tokens.length > 1) {
       const pos = t => tagWords.findIndex(tw => tokScore(t, tw) >= 0.85);
       const a = pos(tokens[0]), b = pos(tokens[1]);
       if (a >= 0 && b === a + 1) score += 0.15;
     }
     const tagSizes = sizesOf(tagWords.join(" "));
-    const sizeHit = sizes.length && tagSizes.some(s => sizes.some(z => Math.abs(z - s) < 0.01));
+    const comparable = tagSizes.filter(s => sizes.some(z => z.u === s.u));
+    const sizeHit = comparable.some(s => sizes.some(z => z.u === s.u && Math.abs(z.n - s.n) < 0.01));
     if (sizeHit) score += 0.1;
-    else if (sizes.length && tagSizes.length) score -= 0.15;
+    else if (comparable.length) score -= 0.15; // same unit, different number: a different size
     const x0 = Math.min(...group.map(w => w.x0)), y0 = Math.min(...group.map(w => w.y0));
     const x1 = Math.max(...group.map(w => w.x1)), y1 = Math.max(...group.map(w => w.y1));
     return { score, hits, of: tokens.length, sizeHit: !!sizeHit, text: group.map(w => w.text).join(" "), box: [x0, y0, x1, y1] };
@@ -639,7 +641,7 @@ async function loop() {
       if (!ocr) { await sleep(300); continue; }
       if (!name) { setState("", "Add the item", "Type the name at the top, or add the order screenshot."); await sleep(500); continue; }
       if (!video.videoWidth) { await sleep(200); continue; }
-      if (!$("state").textContent.match(/Scanning|Maybe/)) setState("scan", "Scanning", "Sweep slowly along the tags. Hold steady for a second on each section.");
+      if (!$("state").textContent.match(/Scanning|Maybe/)) setState("scan", "Scanning", "Get close: one or two tags across the screen. Hold steady a second on each.");
       const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 1600 / Math.max(vw, vh));
       grab.width = Math.round(vw * k); grab.height = Math.round(vh * k);
       grab.getContext("2d").drawImage(video, 0, 0, grab.width, grab.height);
@@ -661,7 +663,7 @@ async function loop() {
       if (best && best.score >= 0.7) { found(snap, best, res[1], true); break; }
       if (best && best.score >= 0.5) { hint(best); continue; }
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
-      setState("scan", "Scanning", (!bands.length ? "No price tags spotted. Point at the shelf edge and get a bit closer." : "Sweep slowly along the tags. Hold steady for a second on each section.")
+      setState("scan", "Scanning", (!bands.length ? "No price tags spotted. Point at the shelf edge and get a bit closer." : "Get close: one or two tags across the screen. Hold steady a second on each.")
         + (seen ? "<br><small>Reading: " + esc(seen) + "</small>" : "<br><small>Can't read any words yet. Closer, or turn on the light.</small>"));
       clearOverlay();
     }
