@@ -787,7 +787,9 @@ async function codeNear(snap, words, box) {
 }
 
 // ---------- Scan loop: read a frame, match, repeat ----------
-let looping = false;
+let looping = false, colorStreak = 0, lastTop = null;
+const boxIoU = (a, b) => { const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+  const i = ix * iy; return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i || 1); };
 async function loop() {
   if (looping) return; looping = true;
   try {
@@ -802,7 +804,12 @@ async function loop() {
       grab.getContext("2d").drawImage(video, 0, 0, grab.width, grab.height);
       const snap = document.createElement("canvas"); snap.width = grab.width; snap.height = grab.height; snap.getContext("2d").drawImage(grab, 0, 0);
       const colorPicks = colorLook(grab);
-      if (colorPicks.length) { clearOverlay(); drawColor(colorPicks); }
+      if (colorPicks.length) {
+        clearOverlay(); drawColor(colorPicks);
+        // Same spot two passes running: the colours alone say "look here". The words confirm it when they can.
+        colorStreak = lastTop && boxIoU(lastTop, colorPicks[0]) > 0.3 ? colorStreak + 1 : 1; lastTop = colorPicks[0];
+        if (colorStreak === 2) { buzz([60, 40, 60]); setState("scan", "Colors match", "The blue box matches your item's colors. Look there. Hold steady and it checks the words too."); }
+      } else { colorStreak = 0; lastTop = null; }
       const known = codeFor(name);
       if (known) {
         const hit = (await barcodesIn(snap)).find(c => sameCode(c.code, known));
@@ -871,7 +878,7 @@ function colorLook(src) {
   small.width = 200; small.height = Math.round(src.height * 200 / src.width);
   const g = small.getContext("2d", { willReadFrequently: true }); g.drawImage(src, 0, 0, small.width, small.height);
   const r = ColorMatch.scan(g.getImageData(0, 0, small.width, small.height).data, small.width, small.height, colorTarget);
-  if (!r || r.score < 0.45 || r.lift < 0.3) return []; // only when one spot clearly stands out // only when one spot clearly stands out
+  if (!r || r.score < 0.2 || r.lift < 0.2) return []; // fuzzy: roughly the right colours is enough // only when one spot clearly stands out
   const k = src.width / 200; return r.picks.map(p => p.box.map(v => v * k));
 }
 function drawColor(boxes) {
