@@ -740,10 +740,6 @@ function labelMatch(name, words) {
   return best;
 }
 
-const READ_SIZES = [1600, 1200, 1000]; let pass = 0; const small2 = document.createElement("canvas");
-// A full match needs the words that set this variety apart (CRANBERRY SAUCE, BLACK BEANS), not just the brand.
-const labelFound = l => l && l.vcov >= 0.6 && (l.score >= 0.6 || (l.score >= 0.4 && !l.odd));
-
 // ---------- Barcode memory ----------
 // Once a tag is confirmed by name, remember its barcode number for that item. Next time, match the number instead:
 // "A 0030521041638" (Kroger/Fry's), "007-87325-20073" (Sprouts), or the barcode itself where the phone can decode it.
@@ -811,19 +807,13 @@ async function loop() {
         const hit = (await barcodesIn(snap)).find(c => sameCode(c.code, known));
         if (hit && running && !paused && nameVal() === name) { found(snap, { score: 1, text: "barcode " + hit.code, box: hit.box }, null, true, hit.code); break; }
       }
-      // Read the whole view smaller than the camera frame, at a different size each pass: quicker, and each size catches different words.
-      const D = READ_SIZES[pass++ % READ_SIZES.length], f = Math.min(1, D / Math.max(grab.width, grab.height));
-      small2.width = Math.round(grab.width * f); small2.height = Math.round(grab.height * f); small2.getContext("2d").drawImage(grab, 0, 0, small2.width, small2.height);
-      let data; try { data = await recognize(small2, "11"); } catch { await sleep(300); continue; }
+      let data; try { data = await recognize(grab, "11"); } catch { await sleep(300); continue; }
       if (!running || paused || nameVal() !== name) continue;
-      const words = (data.words || []).map(w => ({ text: w.text, conf: w.confidence, x0: w.bbox.x0 / f, y0: w.bbox.y0 / f, x1: w.bbox.x1 / f, y1: w.bbox.y1 / f }));
-      // The package itself first: if the can or box already matches, skip the slow shelf-tag reading.
-      const lab = labelMatch(name, words);
-      if (labelFound(lab)) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
+      const words = (data.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox }));
       // Labels on the bottles don't count. Only read the shelf-tag rows, enlarged so the small print is readable.
       const bands = TagMatch.tagBands(words, grab.width, grab.height);
       let tagWords = [];
-      for (const b of bands.slice(0, 2)) {
+      for (const b of bands) {
         if (!running || paused || nameVal() !== name) break;
         tagWords = tagWords.concat(await readStrip(b, k));
       }
@@ -836,6 +826,8 @@ async function loop() {
       const res = TagMatch.find(name, tagWords);
       const best = res[0];
       if (best && best.score >= MATCH_AT) { const code = await codeNear(snap, tagWords, best.box); found(snap, best, res[1], true, code); break; }
+      const lab = labelMatch(name, words);
+      if (lab && (lab.score >= 0.6 || (lab.vcov >= 0.6 && !lab.odd && lab.score >= 0.4))) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
       if (best && best.score >= MAYBE_AT) { hint(best); continue; }
       if (lab && lab.score >= 0.4) { hint({ ...lab, text: "label " + lab.text }); continue; }
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
