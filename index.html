@@ -979,7 +979,7 @@ $("itemName").addEventListener("input", () => { finishAuto(""); setPic(null); sh
 // Two Dasher screens are understood: one item's details, or the "To shop" list of the whole order.
 // The list becomes a checklist; tapping an item sets it up for scanning.
 const SIZE_RE = /\b\d+(\.\d+)?\s?(ml|l|oz|fl ?oz|ct|lb|lbs|g|kg|pk|pack|count)\b/i;
-const cleanName = t => t.replace(/\bt[e3]st\s*-?\s*it[e3]rn?\b\s*[-–—:]?\s*|\.(png|jpe?g|webp|heic)\b/gi, " ") // test screens / file names
+const cleanName = t => t.replace(/\bt[e3]st\s*-?\s*it[e3](?:m|rn)\b\s*[-–—:]?\s*|\.(png|jpe?g|webp|heic)\b/gi, " ") // test screens / file names
   .replace(/\s+/g, " ").replace(/(\d)0z\b/gi, "$1 oz").replace(/(\d)oz\b/gi, "$1 oz").replace(/\bfloz\b/gi, "fl oz")
   .replace(/\(\s+/g, "(").replace(/\s+\)/g, ")").trim();
 async function readImage(file) {
@@ -1028,7 +1028,7 @@ const isOrderList = r => /to shop\s*\(\d+\)/i.test(r.full) || r.lines.filter(l =
 function parseItemScreen(r) {
   const ui = /\$|\d{1,2}:\d{2}|aisle|substitut|customer|replace|item[s]? \(|item details|in stock|unavailable|taken by|qty|quantity|deliver|pick ?up|scan|\//i;
   // File names and photo-viewer title bars ("Test item - black-beans.png", "Screenshot_2026…") are never the item.
-  const junk = /\.(png|jpe?g|webp|heic)\b|\bt[e3]st\s*-?\s*it[e3]rn?\b|^screenshot|\bIMG[_-]?\d|\d{8}[_-]\d{6}/i;
+  const junk = /\.(png|jpe?g|webp|heic)\b|\bt[e3]st\s*-?\s*it[e3](?:m|rn)\b|^screenshot|\bIMG[_-]?\d|\d{8}[_-]\d{6}/i;
   const ok = l => l.t.length >= 6 && l.t.length <= 90 && (l.t.match(/[A-Za-z]{2,}/g) || []).length >= 2 && !ui.test(l.t) && !junk.test(l.t);
   const sizeAt = r.lines.findIndex(l => SIZE_RE.test(l.t) && /\$|\|/.test(l.t));
   const title = [];
