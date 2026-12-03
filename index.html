@@ -669,7 +669,7 @@ setInterval(() => { fetchTeam(storeKey()); const tc = teamCache[storeKey()];
     : (mine || team) ? [mine, ...team.split("\n"), cold].filter(Boolean).slice(0, 3).join("\n")
     : [learned, chainHint(nm), ...shelfHint(nm).split("\n")].filter(Boolean).slice(0, 3).join("\n");
   $("hint").hidden = !h; $("hint").textContent = h; }, 400);
-try { $("itemName").value = localStorage.getItem("ss-item") || ""; } catch {}
+try { $("itemName").value = cleanName(localStorage.getItem("ss-item") || ""); } catch {}
 $("itemName").addEventListener("input", () => { try { localStorage.setItem("ss-item", nameVal()); } catch {} });
 
 // ---------- Camera ----------
@@ -979,7 +979,8 @@ $("itemName").addEventListener("input", () => { finishAuto(""); setPic(null); sh
 // Two Dasher screens are understood: one item's details, or the "To shop" list of the whole order.
 // The list becomes a checklist; tapping an item sets it up for scanning.
 const SIZE_RE = /\b\d+(\.\d+)?\s?(ml|l|oz|fl ?oz|ct|lb|lbs|g|kg|pk|pack|count)\b/i;
-const cleanName = t => t.replace(/\s+/g, " ").replace(/(\d)0z\b/gi, "$1 oz").replace(/(\d)oz\b/gi, "$1 oz").replace(/\bfloz\b/gi, "fl oz")
+const cleanName = t => t.replace(/\bt[e3]st\s*-?\s*it[e3]rn?\b\s*[-–—:]?\s*|\.(png|jpe?g|webp|heic)\b/gi, " ") // test screens / file names
+  .replace(/\s+/g, " ").replace(/(\d)0z\b/gi, "$1 oz").replace(/(\d)oz\b/gi, "$1 oz").replace(/\bfloz\b/gi, "fl oz")
   .replace(/\(\s+/g, "(").replace(/\s+\)/g, ")").trim();
 async function readImage(file) {
   const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
@@ -1027,7 +1028,7 @@ const isOrderList = r => /to shop\s*\(\d+\)/i.test(r.full) || r.lines.filter(l =
 function parseItemScreen(r) {
   const ui = /\$|\d{1,2}:\d{2}|aisle|substitut|customer|replace|item[s]? \(|item details|in stock|unavailable|taken by|qty|quantity|deliver|pick ?up|scan|\//i;
   // File names and photo-viewer title bars ("Test item - black-beans.png", "Screenshot_2026…") are never the item.
-  const junk = /\.(png|jpe?g|webp|heic)\b|\btest item\b|^screenshot|\bIMG[_-]?\d|\d{8}[_-]\d{6}/i;
+  const junk = /\.(png|jpe?g|webp|heic)\b|\bt[e3]st\s*-?\s*it[e3]rn?\b|^screenshot|\bIMG[_-]?\d|\d{8}[_-]\d{6}/i;
   const ok = l => l.t.length >= 6 && l.t.length <= 90 && (l.t.match(/[A-Za-z]{2,}/g) || []).length >= 2 && !ui.test(l.t) && !junk.test(l.t);
   const sizeAt = r.lines.findIndex(l => SIZE_RE.test(l.t) && /\$|\|/.test(l.t));
   const title = [];
@@ -1048,7 +1049,7 @@ function parseItemScreen(r) {
 // Set one item up for scanning: name, picture, price, where it is.
 function useItem(it) {
   finishAuto("");
-  $("itemName").value = it.name; try { localStorage.setItem("ss-item", it.name); } catch {}
+  it.name = cleanName(it.name || ""); $("itemName").value = it.name; try { localStorage.setItem("ss-item", it.name); } catch {}
   setPic(it.pic || null);
   shotPrice = it.price || 0; shotSpirits = !!it.spirits; shotCold = !!it.cold; shotLoc = it.loc || null;
   const L = shotLoc || {};
@@ -1059,7 +1060,7 @@ function useItem(it) {
 
 // The checklist
 let order = [], current = -1;
-try { order = JSON.parse(localStorage.getItem("ss-list") || "[]"); current = +(localStorage.getItem("ss-cur") || -1); } catch {}
+try { order = JSON.parse(localStorage.getItem("ss-list") || "[]"); order.forEach(it => it.name = cleanName(it.name || "")); current = +(localStorage.getItem("ss-cur") || -1); } catch {}
 const saveOrder = () => { try { localStorage.setItem("ss-list", JSON.stringify(order)); localStorage.setItem("ss-cur", String(current)); } catch {} };
 function drawList() {
   $("list").hidden = !order.length; if (!order.length) return;
