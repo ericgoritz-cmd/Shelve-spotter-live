@@ -823,7 +823,7 @@ function drawColor(boxes) {
   g.restore();
 }
 function hint(best) {
-  drawBoxes(null, best, false);
+  drawBoxes(null, best, false); buzz([40]); // short tap: close, not sure yet
   setState("scan", "Maybe here", `Possible tag ${q(best.text)}. Hold steady on it.`);
 }
 function found(snap, best, second, strong, code) {
