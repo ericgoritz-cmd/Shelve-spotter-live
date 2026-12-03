@@ -14,7 +14,7 @@
 * { box-sizing: border-box; min-width: 0; }
 html, body { margin: 0; height: 100%; background: #0d1210; color: #fff; font: 16px/1.4 var(--body); overflow: hidden; }
 #cam { position: fixed; inset: 0; }
-video, #overlay, #frozen { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+video, #overlay, #colorlay, #frozen { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 #frozen { display: none; object-fit: contain; background: #0d1210; }
 .top { position: fixed; top: 0; left: 0; right: 0; padding: max(10px, env(safe-area-inset-top)) 12px 10px; display: grid; gap: 8px;
   background: linear-gradient(#000c, #0000); }
@@ -83,6 +83,7 @@ input[type=file] { display: none; }
   <video id="video" playsinline muted autoplay></video>
   <canvas id="frozen"></canvas>
   <canvas id="overlay"></canvas>
+  <canvas id="colorlay"></canvas>
 </div>
 
 <div class="top">
@@ -161,7 +162,7 @@ input[type=file] { display: none; }
 <div class="start" id="start">
   <div>
     <h1>Shelf <span>Spotter</span> Live</h1>
-    <p>One item at a time. Tap <b>Order screenshot</b> and pick the screenshot of the item from your Dasher order (or type the name). Then hold the phone about a foot from the shelf edge and sweep slowly along the price tags. Your phone buzzes when it finds the tag.</p>
+    <p>One item at a time. Tap <b>Order screenshot</b> and pick the screenshot of the item from your Dasher order (or type the name). Then sweep slowly along the shelf and pause a moment on each section. A blue box shows where the colors match. Your phone buzzes when it finds the tag.</p>
     <button class="btn tag" id="startBtn" type="button">Start camera</button>
     <p class="detail" id="startNote" style="margin-top:14px"></p>
   </div>
@@ -685,7 +686,7 @@ $("startBtn").onclick = async () => {
     try { if (track.getCapabilities && track.getCapabilities().focusMode?.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
     $("start").hidden = true; $("pauseBtn").hidden = false;
     try { wake = await navigator.wakeLock?.request("screen"); } catch {}
-    running = true; loop();
+    running = true; loop(); if (!colorTicking) { colorTicking = true; colorTick(); }
   } catch (e) {
     $("startNote").textContent = "Couldn't open the camera. Allow camera access for this site in Chrome, then tap Start again.";
   }
@@ -748,7 +749,7 @@ function labelMatch(name, words) {
   return best;
 }
 
-const READ_SIZES = [1600, 1200, 1000]; let pass = 0; const small2 = document.createElement("canvas");
+const READ_SIZES = [1000, 1200, 1400]; let pass = 0; const small2 = document.createElement("canvas");
 // A full match needs the words that set this variety apart (CRANBERRY SAUCE, BLACK BEANS), not just the brand.
 const labelFound = l => l && l.vcov >= 0.6 && (l.score >= 0.6 || (l.score >= 0.4 && !l.odd));
 
@@ -790,11 +791,45 @@ async function barcodesIn(canvas) {
   catch { return []; }
 }
 // The barcode on the tag that was just matched by name (Fry's/Kroger tags: ITF, Sprouts: EAN-13).
-async function codeNear(snap, words, box) {
+async function codeNear(snap, box) {
   const cx = (box[0] + box[2]) / 2, cy = (box[1] + box[3]) / 2, r = Math.max(box[2] - box[0], box[3] - box[1]) * 1.2;
   const near = c => Math.abs((c.box[0] + c.box[2]) / 2 - cx) < r && Math.abs((c.box[1] + c.box[3]) / 2 - cy) < r;
   const bc = (await barcodesIn(snap)).filter(near).filter(c => bareCode(c.code).length >= 10)[0];
   return bc ? bareCode(bc.code) : ""; // learn only from a decoded barcode: reading the small printed digits can get one wrong
+}
+
+// ---------- Fast colour finder ----------
+// Runs five times a second on a tiny copy of the camera view, separately from the slow reading, so the blue box
+// follows you as you sweep. It also notices when the camera is held still, which is when reading is worth doing.
+const colorlay = $("colorlay"), tiny = document.createElement("canvas");
+let colorSpot = null, still = 0, prevThumb = null, colorTicking = false; // colorSpot.box is in fractions of the frame
+const iou = (a, b) => { const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+  const i = ix * iy; return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i || 1); };
+function colorTick() {
+  if (running && !paused && video.videoWidth) {
+    tiny.width = 200; tiny.height = Math.round(video.videoHeight * 200 / video.videoWidth);
+    const g = tiny.getContext("2d", { willReadFrequently: true }); g.drawImage(video, 0, 0, tiny.width, tiny.height);
+    const px = g.getImageData(0, 0, tiny.width, tiny.height).data;
+    const th = new Uint8Array(Math.ceil(px.length / 64)); let diff = 0;
+    for (let i = 0, j = 0; i < px.length; i += 64, j++) { th[j] = (px[i] + px[i + 1] + px[i + 2]) / 3; if (prevThumb) diff += Math.abs(th[j] - prevThumb[j]); }
+    still = prevThumb && diff / th.length < 10 ? still + 1 : 0; prevThumb = th;
+    let spot = null;
+    if (colorTarget) { const r = ColorMatch.scan(px, tiny.width, tiny.height, colorTarget);
+      if (r && r.score >= 0.6 && r.lift >= 0.3) spot = r.box.map((v, i) => v / (i % 2 ? tiny.height : tiny.width)); }
+    // A spot counts once it shows up two ticks running; it's smoothed so the box doesn't jitter.
+    colorSpot = !spot ? null : colorSpot && iou(spot, colorSpot.box) > 0.3
+      ? { box: spot.map((v, i) => (v + colorSpot.box[i]) / 2), hits: colorSpot.hits + 1 } : { box: spot, hits: 1 };
+    drawColorSpot();
+  } else if (colorlay.width) { colorlay.width = 0; colorSpot = null; }
+  setTimeout(colorTick, 200);
+}
+const colorBox = () => colorSpot && colorSpot.hits > 1 ? colorSpot.box : null;
+function drawColorSpot() {
+  colorlay.width = colorlay.clientWidth * devicePixelRatio; colorlay.height = colorlay.clientHeight * devicePixelRatio;
+  const b = colorBox(); if (!b) return;
+  const g = colorlay.getContext("2d"); g.scale(devicePixelRatio, devicePixelRatio);
+  const vw = video.videoWidth, vh = video.videoHeight, m = mapper(vw, vh), [x0, y0] = m(b[0] * vw, b[1] * vh), [x1, y1] = m(b[2] * vw, b[3] * vh);
+  g.strokeStyle = "#3fd0ff"; g.lineWidth = 3; g.setLineDash([6, 6]); g.strokeRect(x0, y0, x1 - x0, y1 - y0);
 }
 
 // ---------- Scan loop: read a frame, match, repeat ----------
@@ -807,59 +842,60 @@ async function loop() {
       if (!ocr) { await sleep(300); continue; }
       if (!name) { setState("", "Add the item", "Type the name at the top, or add the order screenshot."); await sleep(500); continue; }
       if (!video.videoWidth) { await sleep(200); continue; }
-      if (!$("state").textContent.match(/Scanning|Maybe/)) setState("scan", "Scanning", "Get close: one or two tags across the screen. Hold steady a second on each.");
+      // A read takes a second or more on a phone, so only read when the camera is held still.
+      if (still < 2) {
+        if (!/Maybe/.test($("state").textContent)) setState("scan", "Scanning", colorBox() ? "Blue box: colors like your item. Pause on it a moment." : "Sweep slowly, and pause a moment on each section.");
+        await sleep(120); continue;
+      }
       const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 1600 / Math.max(vw, vh));
       grab.width = Math.round(vw * k); grab.height = Math.round(vh * k);
       grab.getContext("2d").drawImage(video, 0, 0, grab.width, grab.height);
       const snap = document.createElement("canvas"); snap.width = grab.width; snap.height = grab.height; snap.getContext("2d").drawImage(grab, 0, 0);
-      const colorPicks = colorLook(grab);
-      if (colorPicks.length) { clearOverlay(); drawColor(colorPicks); }
+      const live = () => running && !paused && nameVal() === name;
       const known = codeFor(name);
       if (known) {
         const hit = (await barcodesIn(snap)).find(c => sameCode(c.code, known));
-        if (hit && running && !paused && nameVal() === name) { found(snap, { score: 1, text: "barcode " + hit.code, box: hit.box }, null, true, hit.code); break; }
+        if (hit && live()) { found(snap, { score: 1, text: "barcode " + hit.code, box: hit.box }, null, true, hit.code); break; }
       }
-      // Read the whole view smaller than the camera frame, at a different size each pass: quicker, and each size catches different words.
-      const D = READ_SIZES[pass++ % READ_SIZES.length], f = Math.min(1, D / Math.max(grab.width, grab.height));
-      small2.width = Math.round(grab.width * f); small2.height = Math.round(grab.height * f); small2.getContext("2d").drawImage(grab, 0, 0, small2.width, small2.height);
-      let data; try { data = await recognize(small2, "11"); } catch { await sleep(300); continue; }
-      if (!running || paused || nameVal() !== name) continue;
-      const words = (data.words || []).map(w => ({ text: w.text, conf: w.confidence, x0: w.bbox.x0 / f, y0: w.bbox.y0 / f, x1: w.bbox.x1 / f, y1: w.bbox.y1 / f }));
-      // The package itself first: if the can or box already matches, skip the slow shelf-tag reading.
-      const lab = labelMatch(name, words);
-      if (labelFound(lab)) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
+      // 1. The spot the colours point to: a small patch, enlarged from the full-sharpness frame. Quick, and the likely one.
+      const cb = colorBox(), spot = cb && cb.map((v, i) => v * (i % 2 ? grab.height : grab.width));
       let lab2 = null;
-      if (colorPicks.length) {
-        const rw = await readRegion(colorPicks[0].map(v => v), k);
-        if (!running || paused || nameVal() !== name) continue;
+      if (spot) {
+        const rw = await readRegion(spot, k);
+        if (!live()) continue;
         lab2 = labelMatch(name, rw);
         if (labelFound(lab2)) { found(snap, { ...lab2, text: "label " + lab2.text }, null, true, ""); break; }
         const tg = TagMatch.find(name, rw)[0];
-        if (tg && tg.score >= MATCH_AT) { const code = await codeNear(snap, rw, tg.box); found(snap, tg, null, true, code); break; }
+        if (tg && tg.score >= MATCH_AT) { found(snap, tg, null, true, await codeNear(snap, tg.box)); break; }
+        // With a colour spot, the whole view is read only every other pass.
+        if (pass++ % 2) { if (lab2 && lab2.score >= 0.4) hint({ ...lab2, text: "label " + lab2.text }); continue; }
       }
-      // Labels on the bottles don't count. Only read the shelf-tag rows, enlarged so the small print is readable.
+      // 2. The whole view, smaller than the camera frame, at a different size each pass (each size catches different words).
+      const D = READ_SIZES[pass++ % READ_SIZES.length], f = Math.min(1, D / Math.max(grab.width, grab.height));
+      small2.width = Math.round(grab.width * f); small2.height = Math.round(grab.height * f); small2.getContext("2d").drawImage(grab, 0, 0, small2.width, small2.height);
+      let data; try { data = await recognize(small2, "11"); } catch { await sleep(300); continue; }
+      if (!live()) continue;
+      const words = (data.words || []).map(w => ({ text: w.text, conf: w.confidence, x0: w.bbox.x0 / f, y0: w.bbox.y0 / f, x1: w.bbox.x1 / f, y1: w.bbox.y1 / f }));
+      const lab = labelMatch(name, words);
+      if (labelFound(lab)) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
+      // 3. The shelf-tag rows (found by their prices), enlarged so the small print is readable.
       const bands = TagMatch.tagBands(words, grab.width, grab.height);
       let tagWords = [];
-      for (const b of bands.slice(0, 2)) {
-        if (!running || paused || nameVal() !== name) break;
-        tagWords = tagWords.concat(await readStrip(b, k));
-      }
-      if (!running || paused || nameVal() !== name) continue;
-      if (!tagWords.length) tagWords = words; // no price row found: use the whole frame
+      for (const b of bands.slice(0, 2)) { if (!live()) break; tagWords = tagWords.concat(await readStrip(b, k)); }
+      if (!live()) continue;
+      if (!tagWords.length) tagWords = words; // no price row found: use the whole view
       if (known) {
         const run = digitRuns(tagWords).find(c => sameCode(c.code, known));
         if (run) { found(snap, { score: 1, text: "barcode no. " + run.code, box: run.box }, null, true, run.code); break; }
       }
-      const res = TagMatch.find(name, tagWords);
-      const best = res[0];
-      if (best && best.score >= MATCH_AT) { const code = await codeNear(snap, tagWords, best.box); found(snap, best, res[1], true, code); break; }
+      const res = TagMatch.find(name, tagWords), best = res[0];
+      if (best && best.score >= MATCH_AT) { found(snap, best, res[1], true, await codeNear(snap, best.box)); break; }
       if (best && best.score >= MAYBE_AT) { hint(best); continue; }
       const lb = [lab, lab2].filter(Boolean).sort((a, b) => b.score - a.score)[0];
       if (lb && lb.score >= 0.4) { hint({ ...lb, text: "label " + lb.text }); continue; }
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
-      clearOverlay(); if (colorPicks.length) drawColor(colorPicks);
-      setState("scan", "Scanning", (colorPicks.length && !bands.length ? "Colors like your item in the blue box. Checking it… hold steady, or step a little closer."
-        : !bands.length ? "No price tags spotted. Point at the shelf edge and get a bit closer." : "Get close: one or two tags across the screen. Hold steady a second on each.")
+      clearOverlay();
+      setState("scan", "Scanning", (!bands.length ? "Reading the packages. In a store, include the price tags." : "Hold steady a second on each section of tags.")
         + (seen ? "<br><small>Reading: " + esc(seen) + "</small>" : "<br><small>Can't read any words yet. Closer, or turn on the light.</small>"));
     }
   } finally { looping = false; }
@@ -902,27 +938,6 @@ async function readStrip(b, k) {
 }
 
 
-// Coarse step: where on screen the colours look like the item's picture. The tag or barcode confirms it up close.
-const small = document.createElement("canvas"); let lastColor = null;
-function colorLook(src) {
-  if (!colorTarget) return [];
-  small.width = 200; small.height = Math.round(src.height * 200 / src.width);
-  const g = small.getContext("2d", { willReadFrequently: true }); g.drawImage(src, 0, 0, small.width, small.height);
-  const r = ColorMatch.scan(g.getImageData(0, 0, small.width, small.height).data, small.width, small.height, colorTarget);
-  if (!r || r.score < 0.6 || r.lift < 0.3) { lastColor = null; return []; } // only when one spot clearly stands out
-  const k = src.width / 200, boxes = r.picks.map(p => p.box.map(v => v * k));
-  // Show it only if the same spot came out on top last pass too: no boxes jumping around the screen.
-  const iou = (a, b) => { const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
-    const i = ix * iy; return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i); };
-  const steady = lastColor && iou(lastColor, boxes[0]) > 0.3; lastColor = boxes[0];
-  return steady ? boxes : [];
-}
-function drawColor(boxes) {
-  const g = overlay.getContext("2d"), d = devicePixelRatio; g.save(); g.scale(d, d); const m = mapper();
-  g.strokeStyle = "#3fd0ff"; g.lineWidth = 3; g.setLineDash([6, 6]);
-  for (const b of boxes) { const [x0, y0] = m(b[0], b[1]), [x1, y1] = m(b[2], b[3]); g.strokeRect(x0, y0, x1 - x0, y1 - y0); }
-  g.restore();
-}
 function hint(best) {
   drawBoxes(null, best, false); buzz([40]); // short tap: close, not sure yet
   setState("scan", "Maybe here", /^label /.test(best.text) ? `Package might be it: ${q(best.text.slice(6))}. Get closer to the name.` : `Possible tag ${q(best.text)}. Hold steady on it.`);
@@ -960,8 +975,8 @@ const q = t => "<q>" + esc(pretty(t)) + "</q>";
 function buzz(p) { const now = Date.now(); if (now - lastBuzz < 1500) return; lastBuzz = now; try { navigator.vibrate && navigator.vibrate(p); } catch {} }
 
 // Map frame coordinates onto the screen (the video is shown with object-fit: cover).
-function mapper() {
-  const W = overlay.clientWidth, H = overlay.clientHeight, fw = grab.width, fh = grab.height;
+function mapper(fw = grab.width, fh = grab.height) {
+  const W = overlay.clientWidth, H = overlay.clientHeight;
   const fit = frozen.style.display === "block" ? Math.min : Math.max;
   const s = fit(W / fw, H / fh), ox = (W - fw * s) / 2, oy = (H - fh * s) / 2;
   return (x, y) => [x * s + ox, y * s + oy];
