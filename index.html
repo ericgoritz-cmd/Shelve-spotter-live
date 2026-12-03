@@ -840,8 +840,8 @@ async function loop() {
       if (lab && lab.score >= 0.4) { hint({ ...lab, text: "label " + lab.text }); continue; }
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
       clearOverlay(); if (colorPicks.length) drawColor(colorPicks);
-      setState("scan", "Scanning", (colorPicks.length && !bands.length ? "Colors like your item in the blue box. Walk up and point at the tag under it."
-        : !bands.length ? "No price tags spotted. Point at the shelf edge and get a bit closer." : "Get close: one or two tags across the screen. Hold steady a second on each.")
+      setState("scan", colorPicks.length ? "Colors match" : "Scanning", (colorPicks.length ? "Look in the blue box. Hold steady and it checks the words too."
+        : !bands.length ? "Reading the packages. Hold steady a moment on each section." : "Hold steady a second on each section of tags.")
         + (seen ? "<br><small>Reading: " + esc(seen) + "</small>" : "<br><small>Can't read any words yet. Closer, or turn on the light.</small>"));
     }
   } finally { looping = false; }
