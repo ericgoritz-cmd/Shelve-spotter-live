@@ -1025,14 +1025,16 @@ const isOrderList = r => /to shop\s*\(\d+\)/i.test(r.full) || r.lines.filter(l =
 // One item's details screen: the bold title sits right above the "750 ml | $24.14" line.
 function parseItemScreen(r) {
   const ui = /\$|\d{1,2}:\d{2}|aisle|substitut|customer|replace|item[s]? \(|item details|in stock|unavailable|taken by|qty|quantity|deliver|pick ?up|scan|\//i;
-  const ok = l => l.t.length >= 6 && l.t.length <= 90 && (l.t.match(/[A-Za-z]{2,}/g) || []).length >= 2 && !ui.test(l.t);
+  // File names and photo-viewer title bars ("Test item - black-beans.png", "Screenshot_2026…") are never the item.
+  const junk = /\.(png|jpe?g|webp|heic)\b|\btest item\b|^screenshot|\bIMG[_-]?\d|\d{8}[_-]\d{6}/i;
+  const ok = l => l.t.length >= 6 && l.t.length <= 90 && (l.t.match(/[A-Za-z]{2,}/g) || []).length >= 2 && !ui.test(l.t) && !junk.test(l.t);
   const sizeAt = r.lines.findIndex(l => SIZE_RE.test(l.t) && /\$|\|/.test(l.t));
   const title = [];
   for (let i = sizeAt - 1; i >= 0 && title.length < 3; i--) { const l = r.lines[i]; if (!ok(l) || (title.length && l.h < title[0].h * 0.75)) break; title.unshift(l); }
   const sizeTxt = sizeAt >= 0 ? (r.lines[sizeAt].t.match(SIZE_RE) || [""])[0] : "";
   let best = title.length ? cleanName(title.map(l => l.t).join(" ") + (sizeTxt ? " " + sizeTxt : "")) : "";
   if (!best && !/\$/.test(r.full)) { // a photo of the product itself, not a Dasher screen
-    const big = r.lines.filter(l => l.conf > 50 && (l.t.match(/[A-Za-z]{2,}/g) || []).length >= 1 && l.t.length <= 40).sort((a, b) => b.h - a.h).slice(0, 3).sort((a, b) => a.b.y0 - b.b.y0);
+    const big = r.lines.filter(l => l.conf > 50 && !junk.test(l.t) && (l.t.match(/[A-Za-z]{2,}/g) || []).length >= 1 && l.t.length <= 40).sort((a, b) => b.h - a.h).slice(0, 3).sort((a, b) => a.b.y0 - b.b.y0);
     best = cleanName(big.map(l => l.t).join(" "));
   }
   const options = [best, ...r.lines.filter(ok).sort((a, b) => b.h - a.h || b.t.length - a.t.length).map(l => cleanName(l.t))]
