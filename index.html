@@ -833,7 +833,7 @@ function drawColorSpot() {
 }
 
 // ---------- Scan loop: read a frame, match, repeat ----------
-let looping = false;
+let looping = false, lastRead = 0;
 async function loop() {
   if (looping) return; looping = true;
   try {
@@ -843,10 +843,11 @@ async function loop() {
       if (!name) { setState("", "Add the item", "Type the name at the top, or add the order screenshot."); await sleep(500); continue; }
       if (!video.videoWidth) { await sleep(200); continue; }
       // A read takes a second or more on a phone, so only read when the camera is held still.
-      if (still < 2) {
+      if (still < 2 && Date.now() - lastRead < 1000) { // never wait more than a second: a slight hand shake still gets read
         if (!/Maybe/.test($("state").textContent)) setState("scan", "Scanning", colorBox() ? "Blue box: colors like your item. Pause on it a moment." : "Sweep slowly, and pause a moment on each section.");
         await sleep(120); continue;
       }
+      lastRead = Date.now();
       const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 1600 / Math.max(vw, vh));
       grab.width = Math.round(vw * k); grab.height = Math.round(vh * k);
       grab.getContext("2d").drawImage(video, 0, 0, grab.width, grab.height);
