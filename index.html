@@ -396,10 +396,10 @@ function shelfHint(n) {
   const u = n.toUpperCase().replace(/,/g, "");
   const num = re => { const m = u.match(re); return m ? parseFloat(m[1]) : 0; };
   const litres = Math.max(num(/(\d+(?:\.\d+)?)\s?(?:L|LT|LTR|LITERS?|LITRES?)\b/), num(/(\d+(?:\.\d+)?)\s?ML\b/) / 1000);
-  const count = num(/(\d+)\s?(?:PK|PACK|CT|COUNT)\b/);
+  const count = num(/(\d+)\s?-?\s?(?:PK|PACKS?|CT|COUNT|CNT)\b/) || num(/\b(?:PACK|PK)\s?(?:OF\s?)?(\d+)\b/);
   let size = "";
-  if (/\bGALLON|\bGAL\b|\bCASE\b|FAMILY SIZE|PARTY SIZE|\bBULK\b/.test(u) || litres >= 1.5 || count >= 18)
-    size = "Big size: usually on the bottom shelf.";
+  if (/\bGALLON|\bGAL\b|\bCASE\b|FAMILY SIZE|PARTY SIZE|\bBULK\b|MULTI-?PACK|VALUE PACK/.test(u) || litres >= 1.5 || count >= 4)
+    size = "Multi-pack / big size: look at the BOTTOM shelf first.";
   else if (litres > 0 && litres <= 0.1 || /\bMINIS?\b|\bNIPS?\b/.test(u))
     size = "Mini size: often on a separate small-bottle shelf, near the register or behind the counter.";
   else if (litres >= 0.9 && litres < 1.5)
@@ -1163,8 +1163,11 @@ $("shotInput").onchange = async e => {
     try {
       const r = await readImage(f);
       if (isOrderList(r)) {
+        const found = parseOrderList(r);
+        // A list that shares nothing with the saved one is a NEW order: drop the old one so its items stop coming back.
+        if (!added && order.length && !found.some(it => order.some(o => sameItem(o.name, it.name)))) { order = []; current = -1; }
         // Screenshots of a long list overlap when you scroll: skip items already on it.
-        for (const it of parseOrderList(r)) {
+        for (const it of found) {
           const have = order.find(o => sameItem(o.name, it.name));
           if (!have) { order.push(it); added++; }
           else if (!have.price && it.price) Object.assign(have, { name: it.name, price: it.price, pic: it.pic }); // was cut off at the bottom of the last screenshot
@@ -1183,6 +1186,7 @@ $("shotInput").onchange = async e => {
     saveOrder(); if (current < 0 || !order[current] || order[current].status) nextItem(); else drawList();
     setState("", added + " item" + (added > 1 ? "s" : "") + " added", "Tap an item in the list, or start with the one marked. More items below? Scroll the order and add another screenshot.");
   } else if (single && single.name) {
+    if (current >= 0 && order[current] && !sameItem(order[current].name, single.name)) { current = -1; saveOrder(); drawList(); }
     useItem(single);
     const picks = $("picks"); picks.innerHTML = "";
     single.options.forEach(t => { const b = document.createElement("button"); b.type = "button"; b.className = "pick"; b.textContent = t;
