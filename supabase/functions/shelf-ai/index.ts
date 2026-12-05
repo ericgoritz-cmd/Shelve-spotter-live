@@ -1,0 +1,64 @@
+// Shelf Spotter AI helper (Supabase Edge Function "shelf-ai").
+// The page sends one camera frame + the item name; Claude looks at the shelf and says where it is.
+// The Anthropic key lives ONLY here, as the secret ANTHROPIC_API_KEY. It never goes in the public page.
+// Only people signed in to Shelf Spotter can use it, so strangers can't spend your credit.
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (req.method !== "POST") return json({ error: "POST only" }, 405);
+
+  // Signed-in Shelf Spotter users only.
+  const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, {
+    global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
+  });
+  const { data: { user } } = await sb.auth.getUser();
+  if (!user) return json({ error: "Sign in to Shelf Spotter first." }, 401);
+
+  const key = Deno.env.get("ANTHROPIC_API_KEY");
+  if (!key) return json({ error: "ANTHROPIC_API_KEY secret is not set in Supabase." }, 500);
+
+  let item = "", image = "";
+  try { ({ item, image } = await req.json()); } catch { return json({ error: "Bad request" }, 400); }
+  item = String(item || "").slice(0, 200).trim();
+  image = String(image || "").replace(/^data:image\/\w+;base64,/, "");
+  if (!item || !image) return json({ error: "Need item and image" }, 400);
+  if (image.length > 1_500_000) return json({ error: "Image too big; send a smaller frame" }, 413);
+
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "claude-haiku-5-5", // cheapest model, fast enough for the aisle
+      max_tokens: 200,
+      messages: [{
+        role: "user",
+        content: [
+          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
+          { type: "text", text:
+            `I'm a grocery shopper looking for: "${item}".\n` +
+            `Look at this photo of a store shelf. Reply with JSON only, no other text:\n` +
+            `{"found": true|false, "where": "short spot, e.g. 'bottom shelf, left side' or 'top shelf, 3rd from right'", ` +
+            `"shelf": "top|middle|bottom|unknown", "confidence": "high|medium|low", "tip": "one short tip if not found, e.g. 'multi-packs are usually on the bottom shelf'"}` },
+        ],
+      }],
+    }),
+  });
+  if (!r.ok) {
+    const t = await r.text();
+    const out = /credit|balance/i.test(t) ? "AI credit has run out (auto-reload is off)." : "AI error " + r.status;
+    return json({ error: out }, 502);
+  }
+  const data = await r.json();
+  const text = (data.content || []).map((c: { text?: string }) => c.text || "").join("");
+  try { return json(JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1))); }
+  catch { return json({ found: false, where: "", shelf: "unknown", confidence: "low", tip: text.slice(0, 200) }); }
+});
