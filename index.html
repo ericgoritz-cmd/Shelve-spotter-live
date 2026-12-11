@@ -737,12 +737,18 @@ $("aiBtn").onclick = async () => {
   setState("scan", "Asking AI", "Looking at this shelf for " + q(name) + "…");
   const t0 = Date.now();
   try {
-    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: name.slice(0, 110) + ". May be half hidden behind other items. Check every label, back rows too. Found if any part shows", image: c.toDataURL("image/jpeg", 0.8) } });
+    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: name.slice(0, 80) + ". May be half hidden; check back rows. Found if any part shows. Add \"box\":[left,top,right,bottom] in % of photo.", image: c.toDataURL("image/jpeg", 0.8) } });
     let err = data && data.error;
     if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
     if (err) setState("stop", "AI couldn't help", esc(err));
-    else if (data.found) { buzz([150, 80, 150]); setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Answered in " + secs + "s</small>"); }
+    else if (data.found) { buzz([150, 80, 150]);
+      // The AI's rough spot, as percent of the photo. Drawn loose: it points you at the item, not a perfect outline.
+      const b = Array.isArray(data.box) && data.box.length === 4 ? data.box.map(Number) : null;
+      if (b && b.every(v => v >= 0 && v <= 100) && b[2] > b[0] && b[3] > b[1]) {
+        grab.width = c.width; grab.height = c.height;
+        drawBoxes(c, { box: [b[0] * c.width / 100, b[1] * c.height / 100, b[2] * c.width / 100, b[3] * c.height / 100] }, true, "AI SAYS HERE", 8);
+      } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Answered in " + secs + "s</small>"); }
     else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Answered in " + secs + "s</small>");
   } catch (e) { setState("stop", "AI couldn't help", esc(String(e && e.message || e))); }
   aiBusy = false; $("aiBtn").textContent = "Ask AI";
@@ -1007,17 +1013,17 @@ function mapper() {
   return (x, y) => [x * s + ox, y * s + oy];
 }
 function clearOverlay() { const g = overlay.getContext("2d"); overlay.width = overlay.clientWidth * devicePixelRatio; overlay.height = overlay.clientHeight * devicePixelRatio; g.clearRect(0, 0, overlay.width, overlay.height); }
-function drawBoxes(snap, best, strong) {
+function drawBoxes(snap, best, strong, label, pad) {
   clearOverlay();
   const g = overlay.getContext("2d"), d = devicePixelRatio; g.scale(d, d);
-  const m = mapper(), p = Math.max(6, (best.box[3] - best.box[1]) * 0.35);
+  const m = mapper(), p = pad != null ? pad : Math.max(6, (best.box[3] - best.box[1]) * 0.35);
   const [x0, y0] = m(best.box[0] - p, best.box[1] - p), [x1, y1] = m(best.box[2] + p, best.box[3] + p);
   if (strong) { g.fillStyle = "rgba(0,0,0,.45)"; g.beginPath(); g.rect(0, 0, overlay.clientWidth, overlay.clientHeight); g.rect(x1, y0, x0 - x1, y1 - y0); g.fill("evenodd"); }
   g.strokeStyle = "#ffd23f"; g.lineWidth = strong ? 5 : 3; g.setLineDash(strong ? [] : [10, 8]); g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]);
   if (strong) {
     const cx = (x0 + x1) / 2, a = 26;
     if (y0 > a * 3) { g.fillStyle = "#ffd23f"; g.beginPath(); g.moveTo(cx, y0 - a * 2.4); g.lineTo(cx - a * .8, y0 - a * 1.3); g.lineTo(cx + a * .8, y0 - a * 1.3); g.closePath(); g.fill(); g.fillRect(cx - a * .28, y0 - a * 1.35, a * .56, a * 1.1); }
-    g.font = "800 20px Archivo, Arial Narrow, sans-serif"; const t = "THIS TAG", tw = g.measureText(t).width + 16;
+    g.font = "800 20px Archivo, Arial Narrow, sans-serif"; const t = label || "THIS TAG", tw = g.measureText(t).width + 16;
     const tx = Math.min(Math.max(4, cx - tw / 2), overlay.clientWidth - tw - 4), ty = Math.min(overlay.clientHeight - 4, y1 + 30);
     g.fillStyle = "#ffd23f"; g.fillRect(tx, ty - 26, tw, 26); g.fillStyle = "#2a2200"; g.fillText(t, tx + 8, ty - 7);
   }
