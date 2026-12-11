@@ -748,7 +748,7 @@ $("aiBtn").onclick = async () => {
       sg.drawImage(pi, (strip - pw) / 2, (c.height - ph) / 2, pw, ph); sg.drawImage(c, strip, 0);
     }
     const ask = hasPic
-      ? name.slice(0, 70) + ". White strip at left = the product. Find it in the shelf photo. Found if any part shows. Add \"box\":[l,t,r,b] in % of the whole image."
+      ? name.slice(0, 60) + ". White strip at left = the product. Find it in the shelf photo. Found if any part shows. Add \"box\":[l,t,r,b] in % of whole image."
       : name.slice(0, 80) + ". May be half hidden; check back rows. Found if any part shows. Add \"box\":[left,top,right,bottom] in % of photo.";
     const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: ask, image: send.toDataURL("image/jpeg", 0.8) } });
     let err = data && data.error;
