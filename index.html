@@ -762,8 +762,8 @@ $("aiBtn").onclick = async () => {
         grab.width = c.width; grab.height = c.height;
         const W = send.width, X = v => Math.max(0, v * W / 100 - strip); // whole-image % back to the shelf photo
         if (X(b[2]) > 0) drawBoxes(c, { box: [X(b[0]), b[1] * c.height / 100, X(b[2]), b[3] * c.height / 100] }, true, "AI SAYS HERE", 8);
-      } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Answered in " + secs + "s</small>"); }
-    else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Answered in " + secs + "s</small>");
+      } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + "</small>"); }
+    else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + "</small>");
   } catch (e) { setState("stop", "AI couldn't help", esc(String(e && e.message || e))); }
   aiBusy = false; $("aiBtn").textContent = "Ask AI";
   $("pauseBtn").hidden = true; $("resumeBtn").textContent = "Keep scanning"; $("resumeBtn").hidden = false;

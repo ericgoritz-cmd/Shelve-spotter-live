@@ -12,6 +12,10 @@ const CORS = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 
+// Which Claude model answers. Sonnet sees shelves better; Haiku is cheaper and faster.
+// To switch back without touching code: Edge Functions > Secrets > add SHELF_AI_MODEL = claude-haiku-5-5
+const MODEL = Deno.env.get("SHELF_AI_MODEL") || "claude-sonnet-5-5";
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
@@ -28,7 +32,7 @@ Deno.serve(async (req) => {
 
   let item = "", image = "";
   try { ({ item, image } = await req.json()); } catch { return json({ error: "Bad request" }, 400); }
-  item = String(item || "").slice(0, 200).trim();
+  item = String(item || "").slice(0, 300).trim();
   image = String(image || "").replace(/^data:image\/\w+;base64,/, "");
   if (!item || !image) return json({ error: "Need item and image" }, 400);
   if (image.length > 1_500_000) return json({ error: "Image too big; send a smaller frame" }, 413);
@@ -37,17 +41,20 @@ Deno.serve(async (req) => {
     method: "POST",
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({
-      model: "claude-haiku-5-5", // cheapest model, fast enough for the aisle
-      max_tokens: 200,
+      model: MODEL,
+      max_tokens: 300,
       messages: [{
         role: "user",
         content: [
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
           { type: "text", text:
             `I'm a grocery shopper looking for: "${item}".\n` +
-            `Look at this photo of a store shelf. Reply with JSON only, no other text:\n` +
+            `Look at this photo of a store shelf. If there is a white strip on the left, it shows the product I want: match its look (colours, logo, shape). ` +
+            `The item may be half hidden behind other things or in a back row; count it as found if any part of it shows.\n` +
+            `Reply with JSON only, no other text:\n` +
             `{"found": true|false, "where": "short spot, e.g. 'bottom shelf, left side' or 'top shelf, 3rd from right'", ` +
-            `"shelf": "top|middle|bottom|unknown", "confidence": "high|medium|low", "tip": "one short tip if not found, e.g. 'multi-packs are usually on the bottom shelf'"}` },
+            `"shelf": "top|middle|bottom|unknown", "confidence": "high|medium|low", "tip": "one short tip if not found, e.g. 'multi-packs are usually on the bottom shelf'", ` +
+            `"box": [left, top, right, bottom] as percent (0-100) of the whole image around the item, or null if not found}` },
         ],
       }],
     }),
@@ -59,6 +66,6 @@ Deno.serve(async (req) => {
   }
   const data = await r.json();
   const text = (data.content || []).map((c: { text?: string }) => c.text || "").join("");
-  try { return json(JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1))); }
+  try { return json({ ...JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)), model: MODEL }); }
   catch { return json({ found: false, where: "", shelf: "unknown", confidence: "low", tip: text.slice(0, 200) }); }
 });
