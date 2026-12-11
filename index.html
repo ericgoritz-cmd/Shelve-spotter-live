@@ -765,15 +765,19 @@ function labelMatch(name, words) {
     let got = 0; const hit = [];
     for (const t of toks) { let s = 0, bw = null; for (const w of near) { const v = TagMatch.tokScore(t, w.T); if (v > s) { s = v; bw = w; } }
       if (s >= 0.6) { got += s * wt(t); if (bw && !hit.includes(bw)) hit.push(bw); } }
-    if (hit.length < 2) continue; // one word alone ("BEANS") is not enough
+    // One word alone ("BEANS") is not enough, unless it's a long, clearly read brand word (CHEERIOS on a cereal cup),
+    // since small packs often show only the brand in big print.
+    const solo = hit.length === 1 && hit[0].T.length >= 6 && (hit[0].conf == null || hit[0].conf > 70)
+      && toks.some(t => t.length >= 6 && TagMatch.tokScore(t, hit[0].T) >= 0.85);
+    if (hit.length < 2 && !solo) continue;
     // Big words on the package that aren't in the name (PINTO when you want BLACK, GOYA when you want BUSH'S) point elsewhere.
     const mh = Math.max(...hit.map(w => w.y1 - w.y0));
     const odd = near.filter(w => !hit.includes(w) && w.T.length >= 4 && (w.y1 - w.y0) >= mh * 0.6 && (w.conf == null || w.conf > 70) && /[AEIOUY]/.test(w.T)
       && !toks.some(t => TagMatch.tokScore(t, w.T) >= 0.6)).length;
-    const score = got / total - Math.min(0.2, odd * 0.08);
+    const score = solo ? (odd ? 0.45 : 0.6) : got / total - Math.min(0.2, odd * 0.08);
     // The words after the brand (JELLIED CRANBERRY SAUCE) are what set one can apart, and they're printed big and plain.
     const vt = toks.slice(toks.length > 3 ? 2 : 1), vtot = vt.reduce((a, t) => a + wt(t), 0) || 1;
-    const vcov = vt.reduce((a, t) => a + (hit.some(w => TagMatch.tokScore(t, w.T) >= 0.6) ? wt(t) : 0), 0) / vtot;
+    const vcov = solo ? 0 : vt.reduce((a, t) => a + (hit.some(w => TagMatch.tokScore(t, w.T) >= 0.6) ? wt(t) : 0), 0) / vtot;
     if (!best || score > best.score) best = { score, vcov, odd, text: hit.map(w => w.text).join(" "),
       box: [Math.min(...hit.map(w => w.x0)), Math.min(...hit.map(w => w.y0)), Math.max(...hit.map(w => w.x1)), Math.max(...hit.map(w => w.y1))] };
   }
