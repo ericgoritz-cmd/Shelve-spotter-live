@@ -122,6 +122,7 @@ input[type=file] { display: none; }
   <div class="ctrls">
     <button class="btn tag" id="resumeBtn" type="button" hidden>Keep scanning</button>
     <button class="btn" id="pauseBtn" type="button" hidden>Pause</button>
+    <button class="btn dark" id="aiBtn" type="button" hidden>Ask AI</button>
     <button class="btn" id="saveBtn" type="button">Save spot</button>
     <button class="btn" id="undoBtn" type="button" hidden>Undo save</button>
   </div>
@@ -683,7 +684,7 @@ $("startBtn").onclick = async () => {
     try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.torch) $("torchBtn").hidden = false;
       if (caps.zoom && caps.zoom.max >= 2) { zoomSteps = [1, 2, Math.min(3, caps.zoom.max)].filter((z, i, a) => z >= caps.zoom.min && a.indexOf(z) === i); $("zoomBtn").hidden = false; } } catch {}
     try { if (track.getCapabilities && track.getCapabilities().focusMode?.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
-    $("start").hidden = true; $("pauseBtn").hidden = false;
+    $("start").hidden = true; $("pauseBtn").hidden = false; $("aiBtn").hidden = false;
     try { wake = await navigator.wakeLock?.request("screen"); } catch {}
     running = true; loop();
   } catch (e) {
@@ -703,6 +704,36 @@ $("torchBtn").onclick = async () => {
   catch { torchOn = false; $("torchBtn").hidden = true; }
 };
 $("pauseBtn").onclick = () => { paused = !paused; $("pauseBtn").textContent = paused ? "Resume" : "Pause"; if (!paused) loop(); else setState("", "Paused", "Tap Resume to keep scanning."); };
+// ---------- Ask AI (Supabase function "shelf-ai") ----------
+// Sends one camera frame + the item name to Claude (Haiku). The key stays in Supabase; only signed-in shoppers can use it.
+let aiBusy = false;
+$("aiBtn").onclick = async () => {
+  if (aiBusy) return;
+  const name = nameVal();
+  if (!name) { setState("", "Add the item", "Type the item name first, then tap Ask AI."); return; }
+  if (!sb) { setState("stop", "AI not ready", "Couldn't reach Supabase. Check your signal and reload."); return; }
+  if (!sbUser) { setState("stop", "Sign in first", "Ask AI is for signed-in shoppers. Tap Save spot, then sign in at the bottom."); return; }
+  if (!video.videoWidth) return;
+  aiBusy = true; paused = true; $("aiBtn").textContent = "Asking…";
+  // One frame, shrunk to 1024px so it uploads fast in the aisle.
+  const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 1024 / Math.max(vw, vh));
+  const c = document.createElement("canvas"); c.width = Math.round(vw * k); c.height = Math.round(vh * k);
+  c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+  frozen.width = c.width; frozen.height = c.height; frozen.getContext("2d").drawImage(c, 0, 0); frozen.style.display = "block"; clearOverlay();
+  setState("scan", "Asking AI", "Looking at this shelf for " + q(name) + "…");
+  const t0 = Date.now();
+  try {
+    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: name, image: c.toDataURL("image/jpeg", 0.7) } });
+    let err = data && data.error;
+    if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
+    const secs = ((Date.now() - t0) / 1000).toFixed(1);
+    if (err) setState("stop", "AI couldn't help", esc(err));
+    else if (data.found) { buzz([150, 80, 150]); setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Answered in " + secs + "s</small>"); }
+    else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Answered in " + secs + "s</small>");
+  } catch (e) { setState("stop", "AI couldn't help", esc(String(e && e.message || e))); }
+  aiBusy = false; $("aiBtn").textContent = "Ask AI";
+  $("pauseBtn").hidden = true; $("resumeBtn").textContent = "Keep scanning"; $("resumeBtn").hidden = false;
+};
 $("undoBtn").onclick = async () => {
   if (!lastAuto) return; const r = lastAuto; lastAuto = null; $("undoBtn").hidden = true; $("levelRow").hidden = true; r.shared = true;
   saveMap(r.prevMap); lastHintFor = null; markCurrent("");
