@@ -152,6 +152,10 @@ input[type=file] { display: none; }
       <input id="teamEmail" type="email" autocomplete="email" placeholder="Your email" style="flex:1">
       <button class="btn" id="teamSend" type="button">Send sign-in link</button>
     </div>
+    <div class="card-row" id="teamPwRow" hidden>
+      <input id="teamPw" type="password" autocomplete="current-password" placeholder="Or your password" style="flex:1">
+      <button class="btn tag" id="teamPwBtn" type="button">Sign in</button>
+    </div>
     <button class="btn" id="teamOut" type="button" hidden style="min-height:36px;padding:6px 10px">Sign out</button>
   </div>
   <p class="note"><span id="mapCount"></span> <button class="btn" id="exportBtn" type="button" style="min-height:36px;padding:6px 10px">Export my map</button></p>
@@ -610,7 +614,7 @@ const itemKey = n => TagMatch.itemTokens(n).slice(0, 6).join(" ");
 function teamUI() {
   $("team").hidden = !sb;
   if (!sb) return;
-  $("teamSignIn").hidden = !!sbUser; $("teamOut").hidden = !sbUser;
+  $("teamSignIn").hidden = !!sbUser; $("teamPwRow").hidden = !!sbUser; $("teamOut").hidden = !sbUser;
   $("teamLine").textContent = sbUser ? "Signed in as " + sbUser.email + ". Your spots are shared with the team." : "Sign in to share spots with the team and see theirs.";
 }
 async function initTeam() {
@@ -633,6 +637,16 @@ $("teamSend").onclick = async () => {
   $("teamSend").textContent = "Send sign-in link";
   $("teamLine").textContent = error ? "Couldn't send: " + (/signups not allowed|not found/i.test(error.message) ? "that email isn't on the team list yet." : error.message)
     : "Check your email and tap the link. It opens this page signed in.";
+};
+// Password sign-in: no email needed. The user is added in Supabase (Authentication > Users > Add user) with a password.
+$("teamPwBtn").onclick = async () => {
+  const email = $("teamEmail").value.trim(), password = $("teamPw").value; if (!sb) return;
+  if (!email || !password) { $("teamLine").textContent = "Type your email and password, then tap Sign in."; return; }
+  $("teamPwBtn").textContent = "Signing in…";
+  const { error } = await sb.auth.signInWithPassword({ email, password });
+  $("teamPwBtn").textContent = "Sign in";
+  if (error) $("teamLine").textContent = "Couldn't sign in: " + (/invalid/i.test(error.message) ? "wrong email or password." : error.message);
+  else $("teamPw").value = "";
 };
 $("teamOut").onclick = async () => { if (sb) await sb.auth.signOut(); };
 async function fetchTeam(key) {
