@@ -723,7 +723,7 @@ $("aiBtn").onclick = async () => {
   setState("scan", "Asking AI", "Looking at this shelf for " + q(name) + "…");
   const t0 = Date.now();
   try {
-    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: name + ". It may be partly hidden behind other items or turned sideways: check every can and box label, front and back rows, and say found if you can see any part of it", image: c.toDataURL("image/jpeg", 0.8) } });
+    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: name.slice(0, 110) + ". May be half hidden behind other items. Check every label, back rows too. Found if any part shows", image: c.toDataURL("image/jpeg", 0.8) } });
     let err = data && data.error;
     if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
