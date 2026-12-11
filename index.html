@@ -737,7 +737,20 @@ $("aiBtn").onclick = async () => {
   setState("scan", "Asking AI", "Looking at this shelf for " + q(name) + "…");
   const t0 = Date.now();
   try {
-    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: name.slice(0, 80) + ". May be half hidden; check back rows. Found if any part shows. Add \"box\":[left,top,right,bottom] in % of photo.", image: c.toDataURL("image/jpeg", 0.8) } });
+    // Put the order's product picture in a strip on the left, so the AI can match colours and shape, not just words.
+    const pi = $("bigImg"), hasPic = !$("pic").hidden && pi.complete && pi.naturalWidth > 0;
+    let send = c, strip = 0;
+    if (hasPic) {
+      strip = Math.round(c.width * 0.22);
+      send = document.createElement("canvas"); send.width = c.width + strip; send.height = c.height;
+      const sg = send.getContext("2d"); sg.fillStyle = "#fff"; sg.fillRect(0, 0, strip, c.height);
+      const k2 = Math.min((strip - 8) / pi.naturalWidth, (c.height * 0.6) / pi.naturalHeight), pw = pi.naturalWidth * k2, ph = pi.naturalHeight * k2;
+      sg.drawImage(pi, (strip - pw) / 2, (c.height - ph) / 2, pw, ph); sg.drawImage(c, strip, 0);
+    }
+    const ask = hasPic
+      ? name.slice(0, 70) + ". White strip at left = the product. Find it in the shelf photo. Found if any part shows. Add \"box\":[l,t,r,b] in % of the whole image."
+      : name.slice(0, 80) + ". May be half hidden; check back rows. Found if any part shows. Add \"box\":[left,top,right,bottom] in % of photo.";
+    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: ask, image: send.toDataURL("image/jpeg", 0.8) } });
     let err = data && data.error;
     if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
@@ -747,7 +760,8 @@ $("aiBtn").onclick = async () => {
       const b = Array.isArray(data.box) && data.box.length === 4 ? data.box.map(Number) : null;
       if (b && b.every(v => v >= 0 && v <= 100) && b[2] > b[0] && b[3] > b[1]) {
         grab.width = c.width; grab.height = c.height;
-        drawBoxes(c, { box: [b[0] * c.width / 100, b[1] * c.height / 100, b[2] * c.width / 100, b[3] * c.height / 100] }, true, "AI SAYS HERE", 8);
+        const W = send.width, X = v => Math.max(0, v * W / 100 - strip); // whole-image % back to the shelf photo
+        if (X(b[2]) > 0) drawBoxes(c, { box: [X(b[0]), b[1] * c.height / 100, X(b[2]), b[3] * c.height / 100] }, true, "AI SAYS HERE", 8);
       } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Answered in " + secs + "s</small>"); }
     else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Answered in " + secs + "s</small>");
   } catch (e) { setState("stop", "AI couldn't help", esc(String(e && e.message || e))); }
