@@ -715,15 +715,15 @@ $("aiBtn").onclick = async () => {
   if (!sbUser) { setState("stop", "Sign in first", "Ask AI is for signed-in shoppers. Tap Save spot, then sign in at the bottom."); return; }
   if (!video.videoWidth) return;
   aiBusy = true; paused = true; $("aiBtn").textContent = "Asking…";
-  // One frame, shrunk to 1024px so it uploads fast in the aisle.
-  const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 1024 / Math.max(vw, vh));
+  // One frame at 1568px (the most detail Claude uses), so small or half-hidden cans are still readable.
+  const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 1568 / Math.max(vw, vh));
   const c = document.createElement("canvas"); c.width = Math.round(vw * k); c.height = Math.round(vh * k);
   c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
   frozen.width = c.width; frozen.height = c.height; frozen.getContext("2d").drawImage(c, 0, 0); frozen.style.display = "block"; clearOverlay();
   setState("scan", "Asking AI", "Looking at this shelf for " + q(name) + "…");
   const t0 = Date.now();
   try {
-    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: name, image: c.toDataURL("image/jpeg", 0.7) } });
+    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: name + ". It may be partly hidden behind other items or turned sideways: check every can and box label, front and back rows, and say found if you can see any part of it", image: c.toDataURL("image/jpeg", 0.8) } });
     let err = data && data.error;
     if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
