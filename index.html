@@ -124,7 +124,7 @@ input[type=file] { display: none; }
     <button class="btn" id="pauseBtn" type="button" hidden>Pause</button>
     <button class="btn dark" id="aiBtn" type="button" hidden>Ask AI</button>
     <button class="btn" id="saveBtn" type="button">Save spot</button>
-    <button class="btn" id="undoBtn" type="button" hidden>Undo save</button>
+    <button class="btn" id="undoBtn" type="button" hidden>Wrong item?</button>
   </div>
   <div class="ctrls" id="levelRow" hidden>
     <button class="btn tag" type="button" data-level="Top">Top</button>
@@ -169,6 +169,7 @@ input[type=file] { display: none; }
     <p>One item at a time. Tap <b>Order screenshot</b> and pick the screenshot of the item from your Dasher order (or type the name). Then hold the phone about a foot from the shelf edge and sweep slowly along the price tags. Your phone buzzes when it finds the tag.</p>
     <button class="btn tag" id="startBtn" type="button">Start camera</button>
     <p class="detail" id="startNote" style="margin-top:14px"></p>
+    <p class="detail" style="margin-top:10px;font-size:.8rem;color:#8d9a95">Scan photos are kept to help Shelf Spotter get better.</p>
   </div>
 </div>
 
@@ -674,7 +675,7 @@ function teamHint(n) {
 // ---------- Hint box ----------
 // Rebuilt whenever the item, store, screenshot details or map change.
 let lastHintFor = null;
-setInterval(() => { fetchTeam(storeKey()); const tc = teamCache[storeKey()];
+setInterval(() => { fetchTeam(storeKey()); if (nameVal()) fetchLearned(nameVal()); const tc = teamCache[storeKey()];
   const n = nameVal() + "|" + shotPrice + shotSpirits + shotCold + JSON.stringify(shotLoc) + storeKey() + loadMap().length + (tc ? tc.at : 0) + !!sbUser; if (n === lastHintFor) return; lastHintFor = n;
   const nm = nameVal(), learned = nm ? learnedHint(nm) : "", team = nm ? teamHint(nm) : "";
   const cold = (shotCold || COLD.test(nm.toUpperCase())) ? "Cooler item: open the door before you sweep. The scanner can't read tags through the glass." : "";
@@ -718,6 +719,126 @@ $("torchBtn").onclick = async () => {
   catch { torchOn = false; $("torchBtn").hidden = true; }
 };
 $("pauseBtn").onclick = () => { paused = !paused; $("pauseBtn").textContent = paused ? "Resume" : "Pause"; if (!paused) loop(); else setState("", "Paused", "Tap Resume to keep scanning."); };
+// ---------- Learning from scans (Supabase tables "scans" and "learned", bucket "scan-photos") ----------
+// Every find and every Ask AI answer is logged with a shrunk photo and the words read, for review and retraining.
+// What the AI finds is remembered (words on the package, the tag's barcode) so the same item matches on the phone next time.
+// Signed-in shoppers only. Best effort: if anything here fails, scanning carries on as before.
+let lastLocal = null;  // the local matcher's best guess for this item, so an Ask AI log shows what it had
+let lastFind = null;   // { scanP, name, code, auto, ai } for the Wrong item? button
+const learnedCache = {};
+const loadLearned = () => { try { return JSON.parse(localStorage.getItem("ss-learned") || "[]"); } catch { return []; } };
+const saveLearned = m => { try { localStorage.setItem("ss-learned", JSON.stringify(m.slice(-400))); } catch {} };
+const brandOf = n => (TagMatch.itemTokens(n)[0] || "").toUpperCase();
+function ocrLite(ws) {
+  return (ws || []).filter(w => w && w.text && String(w.text).trim()).slice(0, 250)
+    .map(w => ({ t: String(w.text).trim().slice(0, 40), c: Math.round(w.conf ?? -1), b: [w.x0, w.y0, w.x1, w.y1].map(v => Math.round(v)) }));
+}
+// Shrink a frame to a JPEG of about 100-200 KB.
+async function shrinkJpeg(src) {
+  for (const side of [1280, 1024, 800]) {
+    const k = Math.min(1, side / Math.max(src.width, src.height)), c = document.createElement("canvas");
+    c.width = Math.round(src.width * k); c.height = Math.round(src.height * k); c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+    for (const qy of [0.72, 0.6, 0.5]) {
+      const b = await new Promise(res => c.toBlob(res, "image/jpeg", qy));
+      if (b && b.size <= 200000) return b;
+    }
+  }
+  return null;
+}
+// Returns the scan's id once it's saved (or null).
+async function logScan(r) {
+  if (!sb || !sbUser || !window.crypto || !crypto.randomUUID) return null;
+  try {
+    const id = crypto.randomUUID(), uid = sbUser.id;
+    let photo_path = null;
+    const blob = r.photo ? await shrinkJpeg(r.photo) : null;
+    if (blob) {
+      const path = uid + "/" + new Date().toISOString().slice(0, 10) + "/" + id + ".jpg";
+      const { error } = await sb.storage.from("scan-photos").upload(path, blob, { contentType: "image/jpeg", upsert: false });
+      if (!error) photo_path = path;
+    }
+    let ocr = r.ocr ? { w: ocrLite(r.ocr.w), tw: ocrLite(r.ocr.tw) } : null;
+    if (ocr && JSON.stringify(ocr).length > 50000) ocr.tw = ocr.tw.slice(0, 80), ocr.w = ocr.w.slice(0, 120);
+    const box = Array.isArray(r.box) && r.box.length === 4 && r.box.every(Number.isFinite) ? r.box.map(v => Math.round(v)) : null;
+    const { error } = await sb.from("scans").insert({ id, app_version: APP_VERSION, store: storeKey() || null, item: r.item.slice(0, 200), item_key: itemKey(r.item) || null,
+      method: r.method, found: r.found !== false, score: Number.isFinite(r.score) ? r.score : null, matched: (r.matched || "").slice(0, 200) || null, box,
+      frame_w: r.W || null, frame_h: r.H || null, ai: r.ai || null, local_best: r.local_best || null, ocr, photo_path,
+      review: r.method === "ai" ? "pending" : "none" }); // every AI answer waits in the review queue for a spot check
+    return error ? null : id;
+  } catch { return null; }
+}
+async function markScan(scanP, verdict) {
+  const id = await scanP; if (!id || !sb || !sbUser) return;
+  try { await sb.rpc("mark_scan", { p_id: id, p_verdict: verdict }); } catch {}
+}
+async function shareLearned(scanP, name, f, source) {
+  const id = await scanP, brand = brandOf(name);
+  if (!id || !sb || !sbUser || brand.length < 2 || (!f.code && !f.label)) return;
+  try { await sb.from("learned").insert({ scan_id: id, item: name.slice(0, 200), item_key: itemKey(name), brand: brand.slice(0, 60),
+    code: f.code || null, label_text: (f.label || "").slice(0, 120) || null, source }); delete learnedCache[brand]; } catch {}
+}
+async function fetchLearned(n) {
+  const brand = brandOf(n); if (!sb || !sbUser || brand.length < 2) return;
+  const c = learnedCache[brand]; if (c && (c.loading || Date.now() - c.at < 600e3)) return;
+  learnedCache[brand] = { loading: true, rows: c ? c.rows : [], at: 0 };
+  try { const { data, error } = await sb.rpc("learned_for", { p_brand: brand }); learnedCache[brand] = { rows: error ? [] : data || [], at: Date.now() }; }
+  catch { learnedCache[brand] = { rows: [], at: Date.now() }; }
+}
+// Everything learned about this item: this phone first, then the team (most shoppers first).
+function learnedFor(n) {
+  const mine = loadLearned().filter(e => !e.bad && sameItem(n, e.item)).sort((a, b) => b.at - a.at);
+  const c = learnedCache[brandOf(n)], team = c ? c.rows.filter(r => sameItem(n, r.item)) : [];
+  return mine.map(e => ({ code: e.code, label: e.label })).concat(team.map(r => ({ code: r.code, label: r.label_text })));
+}
+const teamCode = n => (learnedFor(n).find(e => e.code) || {}).code || "";
+// Words learned from an earlier AI find ("CHEERIOS HONEY NUT") seen together on a package = found, no AI needed.
+function learnedMatch(n, words) {
+  const seen = new Set();
+  for (const e of learnedFor(n)) {
+    if (!e.label || seen.has(e.label)) continue; seen.add(e.label);
+    const m = labelMatch(e.label, words);
+    if (m && m.score >= TUNING.LEARNED_AT && !m.odd) return { ...m, text: "learned " + m.text };
+  }
+  return null;
+}
+// After the AI finds an item: read the package inside its box, and the barcode on the tag under it.
+async function learnFromAI(c, box, name, scanP) {
+  try {
+    const bw = box[2] - box[0], bh = box[3] - box[1]; if (bw < 8 || bh < 8) return;
+    const cut = (x0, y0, x1, y1, max) => { x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(c.width, x1); y1 = Math.min(c.height, y1);
+      if (x1 - x0 < 8 || y1 - y0 < 8) return null; const k = Math.min(3, max / Math.max(x1 - x0, y1 - y0)), o = document.createElement("canvas");
+      o.width = Math.round((x1 - x0) * k); o.height = Math.round((y1 - y0) * k); o.getContext("2d").drawImage(c, x0, y0, x1 - x0, y1 - y0, 0, 0, o.width, o.height); return o; };
+    const pkg = cut(box[0] - bw * 0.1, box[1] - bh * 0.1, box[2] + bw * 0.1, box[3] + bh * 0.1, 900);
+    const toks = TagMatch.itemTokens(name); let label = "";
+    if (pkg) {
+      const d = await recognize(pkg, "11"), got = {};
+      for (const w of d.words || []) {
+        const T = w.text.toUpperCase().replace(/[’']/g, "").replace(/[^A-Z]/g, "");
+        if (w.confidence < 65 || T.length < 3 || !/[AEIOUY]/.test(T) || !TagMatch.itemTokens(T).length) continue;
+        const h = w.bbox.y1 - w.bbox.y0; if (!got[T] || got[T].h < h) got[T] = { T, h, y: w.bbox.y0, x: w.bbox.x0 };
+      }
+      const top = Object.values(got).sort((a, b) => b.h - a.h).slice(0, 5).sort((a, b) => a.y - b.y || a.x - b.x);
+      // Keep it only if it shares a word with the item's name, so a loose box can't teach it the next product over.
+      if (top.length >= 2 && top.some(w => toks.some(t => TagMatch.tokScore(t, w.T) >= 0.6))) label = top.map(w => w.T).join(" ");
+    }
+    const tag = cut(box[0] - bw * 0.3, box[3], box[2] + bw * 0.3, box[3] + bh * 1.5, 1400);
+    const codes = tag ? [...new Set((await barcodesIn(tag)).map(b => bareCode(b.code)).filter(x => x.length >= 10 && x.length <= 14))] : [];
+    const code = codes.length === 1 ? codes[0] : ""; // two barcodes under one box: can't tell which, learn nothing
+    if (!label && !code) return;
+    const m = loadLearned(); m.push({ item: name, label, code, at: Date.now() }); saveLearned(m);
+    if (lastFind && lastFind.scanP === scanP) lastFind.learnedAt = Date.now(), lastFind.aiCode = code;
+    shareLearned(scanP, name, { label, code }, "ai");
+  } catch {}
+}
+// Wrong item?: forget what this find taught, undo its auto-save, and send it to the review queue.
+function forgetFind(f) {
+  if (f.code) { const m = loadCodes(), k = Object.keys(m).find(x => sameItem(x, f.name) && sameCode(m[x], f.code)); if (k) { delete m[k]; try { localStorage.setItem("ss-codes", JSON.stringify(m)); } catch {} } }
+  const since = f.at - 5000, m = loadLearned(); let ch = false;
+  for (const e of m) if (e.at >= since && sameItem(e.item, f.name)) { e.bad = true; ch = true; }
+  if (ch) saveLearned(m);
+  delete learnedCache[brandOf(f.name)];
+}
+
 // ---------- Ask AI (Supabase function "shelf-ai") ----------
 // Sends one camera frame + the item name to Claude (Haiku). The key stays in Supabase; only signed-in shoppers can use it.
 let aiBusy = false;
@@ -754,6 +875,7 @@ $("aiBtn").onclick = async () => {
     let err = data && data.error;
     if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
+    let aiBox = null;
     if (err) setState("stop", "AI couldn't help", esc(err));
     else if (data.found) { buzz([150, 80, 150]);
       // The AI's rough spot, as percent of the photo. Drawn loose: it points you at the item, not a perfect outline.
@@ -761,25 +883,45 @@ $("aiBtn").onclick = async () => {
       if (b && b.every(v => v >= 0 && v <= 100) && b[2] > b[0] && b[3] > b[1]) {
         grab.width = c.width; grab.height = c.height;
         const W = send.width, X = v => Math.max(0, v * W / 100 - strip); // whole-image % back to the shelf photo
-        if (X(b[2]) > 0) drawBoxes(c, { box: [X(b[0]), b[1] * c.height / 100, X(b[2]), b[3] * c.height / 100] }, true, "AI SAYS HERE", 8);
+        if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, true, "AI SAYS HERE", 8); }
       } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + "</small>"); }
     else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + "</small>");
+    if (!err && data) {
+      // Log it (it waits in the review queue), with the words on this frame so the local matcher can be replayed on it later.
+      const lb = lastLocal && lastLocal.name === name && Date.now() - lastLocal.at < 120e3 ? { score: lastLocal.score, text: lastLocal.text } : null;
+      const ai = { found: !!data.found, where: String(data.where || "").slice(0, 120), shelf: data.shelf || null, confidence: data.confidence || null,
+        tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic };
+      const scanP = (async () => {
+        let ocr = null; try { const d = await recognize(c, "11"); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
+        return logScan({ method: "ai", found: !!data.found, item: name, matched: ai.where, box: aiBox, photo: c, W: c.width, H: c.height, ai, local_best: lb, ocr });
+      })();
+      if (data.found) { lastFind = { scanP, name, at: Date.now(), ai: true }; $("undoBtn").hidden = false; if (aiBox) learnFromAI(c, aiBox, name, scanP); }
+    }
   } catch (e) { setState("stop", "AI couldn't help", esc(String(e && e.message || e))); }
   aiBusy = false; $("aiBtn").textContent = "Ask AI";
   $("pauseBtn").hidden = true; $("resumeBtn").textContent = "Keep scanning"; $("resumeBtn").hidden = false;
 };
+// Wrong item?: undo the auto-save, forget what this find taught, and send it to the review queue.
 $("undoBtn").onclick = async () => {
-  if (!lastAuto) return; const r = lastAuto; lastAuto = null; $("undoBtn").hidden = true; $("levelRow").hidden = true; r.shared = true;
-  saveMap(r.prevMap); lastHintFor = null; markCurrent("");
-  if (sb && sbUser && r.sharedId) { await sb.from("spots").delete().eq("id", r.sharedId); delete teamCache[r.e.store]; fetchTeam(r.e.store); }
-  setState("", "Save undone", "That spot wasn't kept. Keep scanning to find the right tag.");
+  const f = lastFind; lastFind = null; $("undoBtn").hidden = true; $("levelRow").hidden = true;
+  if (f) { forgetFind(f); markScan(f.scanP, "wrong"); }
+  const r = f && f.auto === lastAuto ? lastAuto : (!f ? lastAuto : null);
+  if (r) { lastAuto = null; r.shared = true; saveMap(r.prevMap);
+    if (sb && sbUser && r.sharedId) { await sb.from("spots").delete().eq("id", r.sharedId); delete teamCache[r.e.store]; fetchTeam(r.e.store); } }
+  lastHintFor = null; markCurrent(""); $("resumeBtn").textContent = "Keep scanning";
+  setState("", "Marked as wrong", (r ? "That spot wasn't kept. " : "") + (f && sb && sbUser ? "It goes to review so Shelf Spotter learns from it. " : "") + "Keep scanning to find the right one.");
 };
 $("resumeBtn").onclick = () => {
+  if (lastFind && $("resumeBtn").textContent === "Next item") { markScan(lastFind.scanP, "right"); if (lastFind.code) shareLearned(lastFind.scanP, lastFind.name, { code: lastFind.code }, "tag"); }
+  lastFind = null;
   finishAuto(""); $("undoBtn").hidden = true;
   if (order.length && order[current] && order[current].status && sameItem(order[current].name, nameVal())) { $("resumeBtn").textContent = "Keep scanning"; if (nextItem()) return; } frozen.style.display = "none"; clearOverlay(); $("resumeBtn").hidden = true; $("pauseBtn").hidden = false; paused = false; loop(); };
 
-// How sure a tag match must be. On real Fry's and Sprouts tags: right tag 0.74-0.90, closest look-alike 0.48.
-const MATCH_AT = 0.55, MAYBE_AT = 0.45;
+// How sure a match must be. On real Fry's and Sprouts tags: right tag 0.74-0.90, closest look-alike 0.48.
+// tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
+const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
+const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
+const APP_VERSION = "2026-12-12-learn";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -825,7 +967,7 @@ const codeKey = n => n.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 const loadCodes = () => { try { return JSON.parse(localStorage.getItem("ss-codes") || "{}"); } catch { return {}; } };
 function codeFor(n) {
   if (!n) return ""; const m = loadCodes(); if (m[codeKey(n)]) return m[codeKey(n)];
-  const k = Object.keys(m).find(x => sameItem(x, n)); return k ? m[k] : ""; // same item, worded a little differently
+  const k = Object.keys(m).find(x => sameItem(x, n)); return k ? m[k] : teamCode(n); // same item worded a little differently, then what the team learned
 }
 function learnCode(n, code) { if (!n || !code) return; const m = loadCodes(); m[codeKey(n)] = code; try { localStorage.setItem("ss-codes", JSON.stringify(m)); } catch {} }
 const bareCode = t => String(t).replace(/\D/g, "").replace(/^0+/, "");
@@ -873,21 +1015,21 @@ function colorWord(name, words, boxes) {
       const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
       if ((w.conf != null && w.conf < 50) || cx < b[0] - pad || cx > b[2] + pad || cy < b[1] - pad || cy > b[3] + pad) continue;
       const T = w.text.toUpperCase().replace(/[’']/g, "").replace(/[^A-Z0-9]/g, "");
-      if (T.length >= 4 && toks.some(t => TagMatch.tokScore(t, T) >= 0.7)) return { score: 0.9, text: "label " + w.text, box: b };
+      if (T.length >= 4 && toks.some(t => TagMatch.tokScore(t, T) >= 0.7)) return { score: 0.9, text: "label " + w.text, box: b, how: "color" };
     }
   }
   return null;
 }
 
 // ---------- Scan loop: read a frame, match, repeat ----------
-let looping = false, colorStreak = 0, lastTop = null;
+let looping = false, colorStreak = 0, lastTop = null, frameOcr = null;
 const boxIoU = (a, b) => { const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
   const i = ix * iy; return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i || 1); };
 async function loop() {
   if (looping) return; looping = true;
   try {
     while (running && !paused) {
-      const name = nameVal();
+      const name = nameVal(); frameOcr = null;
       if (!ocr) { await sleep(300); continue; }
       if (!name) { setState("", "Add the item", "Type the name at the top, or add the order screenshot."); await sleep(500); continue; }
       if (!video.videoWidth) { await sleep(200); continue; }
@@ -911,11 +1053,14 @@ async function loop() {
       let data; try { data = await recognize(grab, "11"); } catch { await sleep(300); continue; }
       if (!running || paused || nameVal() !== name) continue;
       const words = (data.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox }));
+      frameOcr = { w: words, tw: [] };
       // Blue box + any word of the item's name inside it ("BEANS") = found. Checked before the slow price-tag reading.
       const cw = colorWord(name, words, colorPicks);
       if (cw) { found(snap, cw, null, true, ""); break; }
       const lab = labelMatch(name, words);
-      if (lab && (lab.score >= 0.45 || (lab.vcov >= 0.5 && !lab.odd && lab.score >= 0.3))) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
+      const lrn = learnedMatch(name, words);
+      if (lrn) { found(snap, lrn, null, true, ""); break; }
+      if (lab && (lab.score >= TUNING.LABEL_AT || (lab.vcov >= TUNING.LABEL_VCOV_AT && !lab.odd && lab.score >= TUNING.LABEL_LOW_AT))) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
       // Then the shelf-tag rows, enlarged so the small print is readable.
       const bands = TagMatch.tagBands(words, grab.width, grab.height);
       let tagWords = [];
@@ -925,6 +1070,7 @@ async function loop() {
       }
       if (!running || paused || nameVal() !== name) continue;
       if (!tagWords.length) tagWords = words; // no price row found: use the whole frame
+      frameOcr.tw = tagWords;
       if (known) {
         const run = digitRuns(tagWords).find(c => sameCode(c.code, known));
         if (run) { found(snap, { score: 1, text: "barcode no. " + run.code, box: run.box }, null, true, run.code); break; }
@@ -933,7 +1079,7 @@ async function loop() {
       const best = res[0];
       if (best && best.score >= MATCH_AT) { const code = await codeNear(snap, tagWords, best.box); found(snap, best, res[1], true, code); break; }
       if (best && best.score >= MAYBE_AT) { hint(best); continue; }
-      if (lab && lab.score >= 0.3) { hint({ ...lab, text: "label " + lab.text }); continue; }
+      if (lab && lab.score >= TUNING.LABEL_LOW_AT) { hint({ ...lab, text: "label " + lab.text }); continue; }
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
       clearOverlay(); if (colorPicks.length) drawColor(colorPicks);
       setState("scan", colorPicks.length ? "Colors match" : "Scanning", (colorPicks.length ? "Look in the blue box. Hold steady and it checks the words too."
@@ -984,16 +1130,18 @@ function drawColor(boxes) {
   g.restore();
 }
 function hint(best) {
+  lastLocal = { name: nameVal(), score: best.score, text: String(best.text).slice(0, 120), at: Date.now() };
   drawBoxes(null, best, false); buzz([40]); // short tap: close, not sure yet
   setState("scan", "Maybe here", /^label /.test(best.text) ? `Package might be it: ${q(best.text.slice(6))}. Get closer to the name.` : `Possible tag ${q(best.text)}. Hold steady on it.`);
 }
 function found(snap, best, second, strong, code) {
   paused = true; buzz([150, 80, 150]);
-  const byCode = /^barcode/.test(best.text), byLabel = /^label /.test(best.text), hadCode = codeFor(nameVal());
+  const byCode = /^barcode/.test(best.text), byLearned = /^learned /.test(best.text), byLabel = /^label /.test(best.text) || byLearned, hadCode = codeFor(nameVal());
   if (code && !byCode) learnCode(nameVal(), code);
   frozen.width = snap.width; frozen.height = snap.height; frozen.getContext("2d").drawImage(snap, 0, 0); frozen.style.display = "block";
   drawBoxes(snap, best, true);
-  let msg = byLabel ? `The package reads ${q(best.text.slice(6))}. That's your item, in the box.`
+  let msg = byLearned ? `The package reads ${q(best.text.slice(8))}, which Shelf Spotter learned for this item. It's in the box.`
+    : byLabel ? `The package reads ${q(best.text.slice(6))}. That's your item, in the box.`
     : byCode ? `Barcode number matches. Your item sits right above this tag. Slot looks empty? Check behind the front row.`
     : `Tag reads ${q(best.text)}. Your item sits right above it. Slot looks empty? Check behind the front row.`;
   if (code && !byCode && !sameCode(code, hadCode)) msg += ` <b>Barcode learned</b> (${esc(code)}): next time it finds this one by number.`;
@@ -1008,8 +1156,11 @@ function found(snap, best, second, strong, code) {
     const lv = lastAuto && lastAuto.e.level;
     if (ok && lv) { msg += " <b>Spot saved (" + lv.toLowerCase() + " shelf).</b>"; finishAuto(lv); }
     else if (ok) { msg += " <b>Spot saved. Which shelf: top, middle or low?</b>"; $("levelRow").hidden = false; }
-    $("undoBtn").hidden = !ok;
   } else if (!storeKey()) msg += " Pick the store at the top and finds will save themselves.";
+  const method = best.how || (byCode ? "barcode" : byLearned ? "learned" : byLabel ? "label" : "tag"), fname = nameVal();
+  const scanP = logScan({ method, item: fname, score: best.score, matched: best.text, box: best.box, photo: snap, W: snap.width, H: snap.height, ocr: frameOcr });
+  lastFind = { scanP, name: fname, at: Date.now(), code: code && !byCode && !sameCode(code, hadCode) ? code : "", auto: storeKey() && !recent ? lastAuto : null };
+  $("undoBtn").hidden = false;
   markCurrent("found"); // ticks it off the order list, saved or not
   const more = order.some(it => !it.status);
   setState("go", "Found it", msg);
