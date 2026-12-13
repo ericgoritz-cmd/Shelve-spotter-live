@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Shelf Spotter review</title>
+<style>
+/* Review queue for Shelf Spotter scans. Only reviewers (the "reviewers" table in Supabase) see anything here. */
+:root { --ink: #17201d; --muted: #5b6763; --line: #d5dcd9; --tag: #ffd23f; --tag-ink: #2a2200; --go: #1f7a4d; --stop: #b3261e; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.4 "Atkinson Hyperlegible", system-ui, sans-serif; background: #f3f5f4; color: var(--ink); }
+header { position: sticky; top: 0; z-index: 2; background: var(--ink); color: #fff; padding: 10px 12px; display: grid; gap: 8px; }
+h1 { margin: 0; font: 800 1.2rem system-ui, sans-serif; text-transform: uppercase; letter-spacing: .02em; }
+.tabs { display: flex; gap: 6px; overflow-x: auto; }
+.tab { flex: none; font-weight: 700; font-size: .9rem; font-family: inherit; padding: 8px 12px; border-radius: 999px; border: 0; background: #2c3833; color: #fff; min-height: 40px; }
+.tab[aria-pressed="true"] { background: var(--tag); color: var(--tag-ink); }
+main { padding: 12px; display: grid; gap: 14px; max-width: 720px; margin: 0 auto; }
+.card { background: #fff; border-radius: 12px; padding: 12px; display: grid; gap: 8px; box-shadow: 0 2px 10px #0001; }
+.ph { position: relative; background: #0d1210; border-radius: 8px; overflow: hidden; touch-action: manipulation; }
+.ph img { display: block; width: 100%; height: auto; }
+.bx { position: absolute; border: 3px solid var(--tag); pointer-events: none; }
+.bx.fix { border-color: #3fd0ff; border-style: dashed; }
+.meta { font-size: .9rem; color: var(--muted); margin: 0; }
+.meta b { color: var(--ink); }
+label { font-weight: 700; font-size: .9rem; }
+input[type=text], input[type=email], input[type=password] { width: 100%; font-size: 16px; font-family: inherit; padding: 10px; border-radius: 8px; border: 1.5px solid var(--line); background: #f8faf9; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn { flex: 1; font-weight: 700; font-size: .95rem; font-family: inherit; border-radius: 10px; padding: 10px 12px; border: 1.5px solid var(--ink); background: #fff; color: var(--ink); min-height: 44px; cursor: pointer; }
+.btn.ok { background: var(--go); border-color: var(--go); color: #fff; }
+.btn.no { border-color: var(--stop); color: var(--stop); }
+.btn[aria-pressed="true"] { background: var(--tag); border-color: var(--tag); color: var(--tag-ink); }
+.note { color: var(--muted); font-size: .9rem; margin: 0; }
+.done { opacity: .45; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Shelf Spotter review</h1>
+  <div class="tabs" id="tabs" hidden>
+    <button class="tab" data-q="pending" aria-pressed="true">To review</button>
+    <button class="tab" data-q="wrong" aria-pressed="false">All "wrong item"</button>
+    <button class="tab" data-q="approved" aria-pressed="false">Approved</button>
+    <button class="tab" data-q="rejected" aria-pressed="false">Rejected</button>
+  </div>
+</header>
+<main id="main">
+  <section class="card" id="signin" hidden>
+    <p class="note">Sign in with your Shelf Spotter account.</p>
+    <input id="email" type="email" autocomplete="email" placeholder="Email">
+    <input id="pw" type="password" autocomplete="current-password" placeholder="Password">
+    <button class="btn ok" id="go" type="button">Sign in</button>
+    <p class="note" id="msg"></p>
+  </section>
+  <p class="note" id="status">Loading…</p>
+  <div id="list" style="display:grid;gap:14px"></div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script>
+{
+// Same project and public key as the main page. The database only shows scans to reviewers.
+const CONFIG = { supabaseUrl: "https://wllclgrxmlberpapjnva.supabase.co", supabaseKey: "sb_publishable_x3nx627PNjxLMQdzApFkLQ_xeIGunpU" };
+const sb = window.supabase.createClient(CONFIG.supabaseUrl, CONFIG.supabaseKey, { auth: { persistSession: true } });
+const $ = id => document.getElementById(id);
+const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const HOW = { tag: "shelf tag", label: "package words", color: "colours + a word", barcode: "barcode", learned: "learned words", ai: "Ask AI" };
+let queue = "pending";
+
+async function start() {
+  const { data } = await sb.auth.getSession();
+  if (!data.session) { $("signin").hidden = false; $("status").textContent = ""; return; }
+  const { data: ok } = await sb.rpc("is_reviewer");
+  if (!ok) { $("status").textContent = "This account isn't a reviewer. Run the last line of supabase-learning.sql with your email."; return; }
+  $("signin").hidden = true; $("tabs").hidden = false; load();
+}
+$("go").onclick = async () => {
+  $("msg").textContent = "Signing in…";
+  const { error } = await sb.auth.signInWithPassword({ email: $("email").value.trim(), password: $("pw").value });
+  $("pw").value = ""; $("msg").textContent = error ? "Couldn't sign in: " + error.message : ""; if (!error) start();
+};
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => x.setAttribute("aria-pressed", String(x === t))); queue = t.dataset.q; load();
+});
+
+async function counts() {
+  const { data } = await sb.rpc("review_counts"); const n = {}; (data || []).forEach(r => n[r.review] = r.n);
+  document.querySelector('[data-q="pending"]').textContent = "To review" + (n.pending ? " (" + n.pending + ")" : "");
+}
+async function load() {
+  $("list").innerHTML = ""; $("status").textContent = "Loading…"; counts();
+  const { data, error } = await sb.rpc("review_queue", { p_review: queue, p_limit: 50 });
+  if (error) { $("status").textContent = "Couldn't load: " + error.message; return; }
+  $("status").textContent = data.length ? "" : queue === "pending" ? "Nothing waiting. Nice." : "Nothing here yet.";
+  for (const r of data) $("list").appendChild(await card(r));
+}
+
+// One scan: photo with the box, what happened, and your fix.
+async function card(r) {
+  const el = document.createElement("section"); el.className = "card";
+  let url = "";
+  if (r.photo_path) { const { data } = await sb.storage.from("scan-photos").createSignedUrl(r.photo_path, 3600); url = data ? data.signedUrl : ""; }
+  const ai = r.ai || {}, lb = r.local_best;
+  const what = r.method === "ai" ? (r.found ? "AI found it: " + esc(ai.where || "") + (ai.confidence ? " (" + esc(ai.confidence) + ")" : "") : "AI didn't see it. Tip: " + esc(ai.tip || ""))
+    : "Matched by " + esc(HOW[r.method] || r.method) + ": <b>" + esc(r.matched || "") + "</b>" + (r.score != null ? " (score " + Number(r.score).toFixed(2) + ")" : "");
+  el.innerHTML = `
+    <div class="ph">${url ? `<img alt="Scan photo">` : `<p class="note" style="color:#fff;padding:12px">No photo saved</p>`}</div>
+    <p class="meta"><b class="item"></b><br>${what}${lb ? "<br>Before the AI, the phone's best guess was " + esc(lb.text) + " (" + Number(lb.score).toFixed(2) + ")" : ""}
+      <br>${esc(r.store || "No store")} · ${new Date(r.created_at).toLocaleString()}${r.verdict ? " · shopper said <b>" + esc(r.verdict) + "</b>" : ""}</p>
+    <label>Was the item in this photo?</label>
+    <div class="row"><button class="btn" data-f="true" type="button">Yes</button><button class="btn" data-f="false" type="button">No</button></div>
+    <label>Correct item name (change it if the label was wrong)</label>
+    <input type="text" class="fixname">
+    <div class="row"><button class="btn fixbox" type="button">Fix the box: tap two corners</button></div>
+    <div class="row"><button class="btn no rej" type="button">Reject</button><button class="btn ok appr" type="button">Approve</button></div>
+    <p class="note out"></p>`;
+  el.querySelector(".item").textContent = r.item;
+  el.querySelector(".fixname").value = r.fixed_item || r.item;
+  const ph = el.querySelector(".ph"), img = ph.querySelector("img");
+  let fixedBox = r.fixed_box ? r.fixed_box.slice() : null, foundCall = r.fixed_found ?? (r.verdict === "wrong" ? null : r.found), tapping = null;
+  const pct = (b, cls) => { const d = document.createElement("div"); d.className = "bx " + cls;
+    Object.assign(d.style, { left: b[0] / r.frame_w * 100 + "%", top: b[1] / r.frame_h * 100 + "%", width: (b[2] - b[0]) / r.frame_w * 100 + "%", height: (b[3] - b[1]) / r.frame_h * 100 + "%" }); return d; };
+  const draw = () => { ph.querySelectorAll(".bx").forEach(x => x.remove());
+    if (r.box && r.frame_w) ph.appendChild(pct(r.box, "")); if (fixedBox && r.frame_w) ph.appendChild(pct(fixedBox, "fix")); };
+  const setFound = v => { foundCall = v; el.querySelectorAll("[data-f]").forEach(b => b.setAttribute("aria-pressed", String(String(v) === b.dataset.f))); };
+  if (img) { img.src = url; img.onload = draw; }
+  setFound(foundCall);
+  el.querySelectorAll("[data-f]").forEach(b => b.onclick = () => setFound(b.dataset.f === "true"));
+  el.querySelector(".fixbox").onclick = () => { if (!img || !r.frame_w) return; tapping = []; el.querySelector(".out").textContent = "Tap the top-left corner of the item, then the bottom-right."; };
+  if (img) img.addEventListener("click", e => {
+    if (!tapping) return; const rc = img.getBoundingClientRect();
+    tapping.push([(e.clientX - rc.left) / rc.width * r.frame_w, (e.clientY - rc.top) / rc.height * r.frame_h]);
+    if (tapping.length === 2) { const [a, b] = tapping; fixedBox = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])].map(Math.round);
+      tapping = null; setFound(true); draw(); el.querySelector(".out").textContent = "New box set (dashed blue)."; }
+  });
+  const save = async review => {
+    const out = el.querySelector(".out");
+    if (review === "approved" && foundCall == null) { out.textContent = "Say whether the item was in the photo first."; return; }
+    const name = el.querySelector(".fixname").value.trim();
+    const { error } = await sb.rpc("review_scan", { p_id: r.id, p_review: review, p_fixed_item: name && name !== r.item ? name : null,
+      p_fixed_box: fixedBox, p_fixed_found: foundCall });
+    out.textContent = error ? "Couldn't save: " + error.message : review === "approved" ? "Approved. Used for retraining." : "Rejected. Not used, and anything learned from it is dropped.";
+    if (!error) { el.classList.add("done"); counts(); }
+  };
+  el.querySelector(".appr").onclick = () => save("approved");
+  el.querySelector(".rej").onclick = () => save("rejected");
+  return el;
+}
+start();
+}
+</script>
+</body>
+</html>
