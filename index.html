@@ -1312,6 +1312,9 @@ function useItem(it) {
   $("aisle").hidden = !chip; $("aisle").textContent = chip;
   lastHintFor = null;
 }
+// Shelfie opens Shelf Spotter on one item from its list: the name, the product picture from the
+// order screenshot (for colour matching and Ask AI), and where the screenshot says it is.
+window.shelfieUseItem = it => { try { useItem(it || {}); return true; } catch (e) { return false; } };
 
 // The checklist
 let order = [], current = -1;

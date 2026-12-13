@@ -1,0 +1,43 @@
+# Publishes this branch (the test version) next to the live one on GitHub Pages:
+#   live: https://ericgoritz-cmd.github.io/Shelve-spotter-live/
+#   test: https://ericgoritz-cmd.github.io/Shelve-spotter-live/test/
+# It copies index.html and review.html into main's test/ folder. Nothing else on main changes.
+name: Publish the test version
+
+on:
+  push:
+    branches: [self-learning]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency: publish-test
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: test-src
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: site
+      - name: Copy the test version into main/test/
+        run: |
+          mkdir -p site/test
+          cp test-src/index.html test-src/review.html site/test/
+          cd site
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add test
+          if git diff --cached --quiet; then echo "No change"; exit 0; fi
+          git commit -q -m "Test version from self-learning ${GITHUB_SHA::7}"
+          git push -q origin HEAD:main
+      - name: Ask GitHub Pages to rebuild
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds" || true
