@@ -42,7 +42,7 @@ Deno.serve(async (req) => {
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({
       model: MODEL,
-      max_tokens: 300,
+      max_tokens: 1024,
       messages: [{
         role: "user",
         content: [
@@ -67,5 +67,13 @@ Deno.serve(async (req) => {
   const data = await r.json();
   const text = (data.content || []).map((c: { text?: string }) => c.text || "").join("");
   try { return json({ ...JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)), model: MODEL }); }
-  catch { return json({ found: false, where: "", shelf: "unknown", confidence: "low", tip: text.slice(0, 200) }); }
+  catch {
+    // A cut-off or untidy answer: still pass on what it said, so a "found" is never shown as "not in this shot".
+    const pick = (k: string) => (new RegExp(`"${k}"\\s*:\\s*"([^"]*)`).exec(text) || [])[1] || "";
+    const found = /"found"\s*:\s*true/.test(text);
+    const box = /"box"\s*:\s*\[([\d.\s,]+)\]/.exec(text);
+    return json({ found, where: pick("where"), shelf: pick("shelf") || "unknown", confidence: pick("confidence") || "low",
+      tip: found ? "" : pick("tip") || "The AI's answer came back garbled. Tap Ask AI again.",
+      box: box ? box[1].split(",").map(Number) : null, model: MODEL, partial: true, stop: data.stop_reason || null });
+  }
 });
