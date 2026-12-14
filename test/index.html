@@ -122,7 +122,7 @@ input[type=file] { display: none; }
   <div class="ctrls">
     <button class="btn tag" id="resumeBtn" type="button" hidden>Keep scanning</button>
     <button class="btn" id="pauseBtn" type="button" hidden>Pause</button>
-    <button class="btn dark" id="aiBtn" type="button" hidden>Ask AI</button>
+    <button class="btn tag" id="aiBtn" type="button" hidden>Ask AI where it is</button>
     <button class="btn" id="saveBtn" type="button">Save spot</button>
     <button class="btn" id="undoBtn" type="button" hidden>Wrong item?</button>
   </div>
@@ -168,6 +168,8 @@ input[type=file] { display: none; }
     <h1>Shelf <span>Spotter</span> Live</h1>
     <p>One item at a time. Tap <b>Order screenshot</b> and pick the screenshot of the item from your Dasher order (or type the name). Then hold the phone about a foot from the shelf edge and sweep slowly along the price tags. Your phone buzzes when it finds the tag.</p>
     <button class="btn tag" id="startBtn" type="button">Start camera</button>
+    <button class="btn" id="startAskBtn" type="button" style="margin-top:10px">Start camera and ask AI where it is</button>
+    <p class="detail" style="margin-top:6px;font-size:.85rem">Standing back from a full shelf? Ask AI looks at the whole shot for this item.</p>
     <p class="detail" id="startNote" style="margin-top:14px"></p>
     <p class="detail" style="margin-top:10px;font-size:.8rem;color:#8d9a95">Scan photos are kept to help Shelf Spotter get better.</p>
   </div>
@@ -706,6 +708,15 @@ $("startBtn").onclick = async () => {
     $("startNote").textContent = "Couldn't open the camera. Allow camera access for this site in Chrome, then tap Start again.";
   }
 };
+// One tap from a distance: start the camera, wait for a sharp frame, then ask the AI where the item is.
+$("startAskBtn").onclick = async () => {
+  if (!nameVal()) { $("startNote").textContent = "Add the item first (Order screenshot or type its name), then tap this again."; return; }
+  await $("startBtn").onclick();
+  if (!running) return;
+  for (let i = 0; i < 30 && !video.videoWidth; i++) await new Promise(r => setTimeout(r, 100));
+  await new Promise(r => setTimeout(r, 900)); // let the camera focus
+  $("aiBtn").onclick();
+};
 document.addEventListener("visibilitychange", async () => { if (document.visibilityState === "visible" && running) { try { wake = await navigator.wakeLock?.request("screen"); } catch {} } });
 // Zoom in from a distance: 1x, 2x, 3x (where the phone's camera allows it).
 let zoomSteps = [1], zoomAt = 0;
@@ -898,7 +909,7 @@ $("aiBtn").onclick = async () => {
       if (data.found) { lastFind = { scanP, name, at: Date.now(), ai: true }; $("undoBtn").hidden = false; if (aiBox) learnFromAI(c, aiBox, name, scanP); }
     }
   } catch (e) { setState("stop", "AI couldn't help", esc(String(e && e.message || e))); }
-  aiBusy = false; $("aiBtn").textContent = "Ask AI";
+  aiBusy = false; $("aiBtn").textContent = "Ask AI where it is";
   $("pauseBtn").hidden = true; $("resumeBtn").textContent = "Keep scanning"; $("resumeBtn").hidden = false;
 };
 // Wrong item?: undo the auto-save, forget what this find taught, and send it to the review queue.
