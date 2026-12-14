@@ -12,9 +12,9 @@ const CORS = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 
-// Which Claude model answers. Sonnet sees shelves better; Haiku is cheaper and faster.
-// To switch back without touching code: Edge Functions > Secrets > add SHELF_AI_MODEL = claude-haiku-5-5
-const MODEL = Deno.env.get("SHELF_AI_MODEL") || "claude-sonnet-5-5";
+// Which Claude model answers. Opus 5.5 for now (Eric, Dec 14: reliable first, cheaper later).
+// To change it without touching code: Edge Functions > Secrets > add SHELF_AI_MODEL, e.g. claude-sonnet-5-5 or claude-haiku-5-5.
+const MODEL = Deno.env.get("SHELF_AI_MODEL") || "claude-opus-5-5";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -42,7 +42,7 @@ Deno.serve(async (req) => {
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({
       model: MODEL,
-      max_tokens: 1024,
+      max_tokens: 2048,
       messages: [{
         role: "user",
         content: [
