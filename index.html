@@ -16,6 +16,7 @@ html, body { margin: 0; height: 100%; background: #0d1210; color: #fff; font: 16
 #cam { position: fixed; inset: 0; }
 video, #overlay, #frozen { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 #frozen { display: none; object-fit: contain; background: #0d1210; }
+#cam { cursor: zoom-in; }
 .top { position: fixed; top: 0; left: 0; right: 0; padding: max(10px, env(safe-area-inset-top)) 12px 10px; display: grid; gap: 8px;
   background: linear-gradient(#000c, #0000); }
 .card { background: var(--paper); color: var(--ink); border-radius: 12px; padding: 10px; display: grid; gap: 8px; box-shadow: 0 4px 18px #0006; }
@@ -24,6 +25,7 @@ video, #overlay, #frozen { position: absolute; inset: 0; width: 100%; height: 10
 .aisle { font: 800 .95rem var(--display); font-stretch: 85%; background: var(--tag); color: var(--tag-ink); padding: 4px 8px; border-radius: 4px; white-space: nowrap; }
 .btn { font: 700 .95rem var(--body); border-radius: 10px; padding: 10px 14px; border: 1.5px solid var(--ink); background: #fff; color: var(--ink); min-height: 44px; cursor: pointer; }
 .btn.dark { background: var(--ink); color: #fff; }
+.btn.wrong { border-color: var(--stop); color: var(--stop); }
 .btn.tag { background: var(--tag); border-color: var(--tag); color: var(--tag-ink); }
 .btn:focus-visible, .name:focus-visible, .pick:focus-visible { outline: 3px solid var(--tag); outline-offset: 2px; }
 .picks { display: flex; gap: 6px; overflow-x: auto; }
@@ -34,7 +36,7 @@ input[type=file] { display: none; }
 .status { display: flex; align-items: center; gap: 10px; font-size: 1rem; }
 .status b { font: 800 1.15rem var(--display); font-stretch: 85%; letter-spacing: .02em; text-transform: uppercase; }
 .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--warn); flex: none; }
-.dot.go { background: #5fd39a; } .dot.stop { background: #ff8a80; }
+.dot.go { background: #5fd39a; } .dot.stop { background: #ff8a80; } .dot.warn { background: #ffd23f; }
 @media (prefers-reduced-motion: no-preference) { .dot.scan { animation: pulse 1s infinite; } @keyframes pulse { 50% { opacity: .3; } } }
 .detail { font-size: .95rem; color: #d9e2de; margin: 0; }
 .detail q { color: var(--tag); font-weight: 700; }
@@ -124,7 +126,7 @@ input[type=file] { display: none; }
     <button class="btn" id="pauseBtn" type="button" hidden>Pause</button>
     <button class="btn tag" id="aiBtn" type="button" hidden>Ask AI where it is</button>
     <button class="btn" id="saveBtn" type="button">Save spot</button>
-    <button class="btn" id="undoBtn" type="button" hidden>Wrong item?</button>
+    <button class="btn wrong" id="undoBtn" type="button" hidden>Wrong item</button>
   </div>
   <div class="ctrls" id="levelRow" hidden>
     <button class="btn tag" type="button" data-level="Top">Top</button>
@@ -176,6 +178,100 @@ input[type=file] { display: none; }
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+// ---------- Full-screen picture with pinch to zoom ----------
+// zoomOpen(src, alt, onClosed): the picture fills the screen. Pinch or double-tap to zoom, drag to move,
+// tap (when not zoomed in), Close or the phone's back button to close.
+(function () {
+  let box, img, base = 1, scale = 1, tx = 0, ty = 0, start = null, moved = false, lastTap = 0, tapTimer = 0, onClosed = null;
+  const pts = new Map();
+  const shown = () => !!box && box.style.display !== "none";
+  function build() {
+    if (box) return;
+    const css = document.createElement("style");
+    css.textContent = ".zv{position:fixed;inset:0;z-index:2147483000;background:#000;touch-action:none;overflow:hidden;-webkit-user-select:none;user-select:none}" +
+      ".zv img{position:absolute;left:0;top:0;transform-origin:0 0;max-width:none;max-height:none;width:auto;height:auto;will-change:transform;-webkit-user-drag:none}" +
+      ".zv button{position:absolute;top:max(12px,env(safe-area-inset-top));right:12px;font:700 16px system-ui,sans-serif;padding:10px 18px;border-radius:999px;border:0;background:#ffd23f;color:#2a2200;min-height:44px;z-index:1}" +
+      ".zv p{position:absolute;bottom:max(14px,env(safe-area-inset-bottom));left:0;right:0;margin:0;text-align:center;color:#cfd8d4;font:14px system-ui,sans-serif;pointer-events:none;text-shadow:0 0 4px #000}";
+    document.head.appendChild(css);
+    box = document.createElement("div"); box.className = "zv"; box.style.display = "none";
+    box.setAttribute("role", "dialog"); box.setAttribute("aria-label", "Picture, full screen");
+    img = document.createElement("img"); img.draggable = false;
+    const close = document.createElement("button"); close.type = "button"; close.textContent = "Close";
+    close.addEventListener("pointerdown", (e) => e.stopPropagation());
+    close.addEventListener("click", (e) => { e.stopPropagation(); window.zoomClose(); });
+    const tip = document.createElement("p"); tip.textContent = "Pinch or double-tap to zoom. Drag to move.";
+    box.append(img, close, tip); document.body.appendChild(box);
+    box.addEventListener("pointerdown", down); box.addEventListener("pointermove", move);
+    box.addEventListener("pointerup", up); box.addEventListener("pointercancel", up);
+    box.addEventListener("wheel", (e) => { e.preventDefault(); zoomAt(e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX, e.clientY); }, { passive: false });
+    // The phone's back button closes the picture and nothing else.
+    window.addEventListener("popstate", (e) => { if (!shown()) return; e.stopImmediatePropagation(); hide(); }, true);
+    window.addEventListener("resize", () => { if (shown()) fit(); });
+  }
+  function fit() {
+    const W = innerWidth, H = innerHeight, w = img.naturalWidth || 1, h = img.naturalHeight || 1;
+    base = Math.min(W / w, H / h); scale = base; tx = (W - w * base) / 2; ty = (H - h * base) / 2; apply();
+  }
+  function apply() {
+    const W = innerWidth, H = innerHeight, w = (img.naturalWidth || 1) * scale, h = (img.naturalHeight || 1) * scale;
+    tx = w <= W ? (W - w) / 2 : Math.min(0, Math.max(W - w, tx));
+    ty = h <= H ? (H - h) / 2 : Math.min(0, Math.max(H - h, ty));
+    img.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")";
+  }
+  function zoomAt(f, cx, cy) {
+    const ns = Math.min(base * 8, Math.max(base, scale * f)); f = ns / scale;
+    tx = cx - (cx - tx) * f; ty = cy - (cy - ty) * f; scale = ns; apply();
+  }
+  const snap = () => ({ p: [...pts.values()].map((q) => ({ x: q.x, y: q.y })), scale, tx, ty });
+  function down(e) {
+    try { box.setPointerCapture(e.pointerId); } catch {}
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) moved = false;
+    start = snap();
+  }
+  function move(e) {
+    if (!pts.has(e.pointerId) || !start) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const p = [...pts.values()];
+    if (p.length >= 2 && start.p.length >= 2) {
+      const d0 = Math.hypot(start.p[0].x - start.p[1].x, start.p[0].y - start.p[1].y) || 1, d1 = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+      const m0x = (start.p[0].x + start.p[1].x) / 2, m0y = (start.p[0].y + start.p[1].y) / 2, m1x = (p[0].x + p[1].x) / 2, m1y = (p[0].y + p[1].y) / 2;
+      const ns = Math.min(base * 8, Math.max(base, start.scale * d1 / d0)), f = ns / start.scale;
+      scale = ns; tx = m1x - (m0x - start.tx) * f; ty = m1y - (m0y - start.ty) * f; moved = true; apply();
+    } else if (p.length === 1 && start.p.length === 1) {
+      const dx = p[0].x - start.p[0].x, dy = p[0].y - start.p[0].y;
+      if (Math.hypot(dx, dy) > 8) moved = true;
+      if (moved) { tx = start.tx + dx; ty = start.ty + dy; apply(); }
+    }
+  }
+  function up(e) {
+    const was = pts.size; pts.delete(e.pointerId);
+    if (pts.size) { start = snap(); return; }
+    start = null;
+    if (moved || was !== 1) return;
+    const now = Date.now(), x = e.clientX, y = e.clientY;
+    if (now - lastTap < 320) { lastTap = 0; clearTimeout(tapTimer); if (scale > base * 1.05) fit(); else zoomAt(2.5, x, y); return; }
+    lastTap = now;
+    // One tap while not zoomed in closes it (after a moment, in case it's a double-tap).
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(() => { if (lastTap === now && scale <= base * 1.05) window.zoomClose(); }, 330);
+  }
+  function hide() { box.style.display = "none"; pts.clear(); start = null; const f = onClosed; onClosed = null; if (f) f(); }
+  window.zoomOpen = function (src, alt, closed) {
+    if (!src) return;
+    build(); onClosed = closed || null; img.alt = alt || "Picture";
+    img.onload = fit; img.src = src;
+    box.style.display = "block";
+    if (img.complete && img.naturalWidth) fit();
+    try { history.pushState({ zoomView: true }, "", location.href); } catch {}
+  };
+  window.zoomClose = function () {
+    if (!shown()) return;
+    if (history.state && history.state.zoomView) history.back(); else hide();
+  };
+})();
+</script>
 <script>
 {
 // ---------- Settings ----------
@@ -735,7 +831,8 @@ $("pauseBtn").onclick = () => { stopNext(); paused = !paused; $("pauseBtn").text
 // What the AI finds is remembered (words on the package, the tag's barcode) so the same item matches on the phone next time.
 // Signed-in shoppers only. Best effort: if anything here fails, scanning carries on as before.
 let lastLocal = null;  // the local matcher's best guess for this item, so an Ask AI log shows what it had
-let lastFind = null;   // { scanP, name, code, auto, ai } for the Wrong item? button
+let lastFind = null;   // { scanP, name, code, auto, ai, idx } for the Wrong item button
+let prevFind = null, prevTimer = 0; // the find before, once the next item has loaded
 const learnedCache = {};
 const loadLearned = () => { try { return JSON.parse(localStorage.getItem("ss-learned") || "[]"); } catch { return []; } };
 const saveLearned = m => { try { localStorage.setItem("ss-learned", JSON.stringify(m.slice(-400))); } catch {} };
@@ -886,11 +983,20 @@ $("aiBtn").onclick = async () => {
     let err = data && data.error;
     if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
-    let aiBox = null;
+    let aiBox = null, unsure = false;
     // Free AI reads left on this account (counted on the server).
     const left = data && data.reads_left != null ? " · " + data.reads_left + " free AI read" + (data.reads_left === 1 ? "" : "s") + " left" : "";
     if (data && data.out_of_reads) setState("stop", "Out of free AI reads", "You've used all 50 of your free AI reads. Scanning with the camera still works.");
     else if (err) setState("stop", "AI couldn't help", esc(err));
+    else if (data.found && (unsure = String(data.confidence || "").toLowerCase() === "low" || typeClash(name, data.where || ""))) {
+      // The AI found something but isn't sure it's this item (or its own words name another kind): show where, save nothing, keep it on the list.
+      const b = Array.isArray(data.box) && data.box.length === 4 ? data.box.map(Number) : null;
+      if (b && b.every(v => v >= 0 && v <= 100) && b[2] > b[0] && b[3] > b[1]) {
+        grab.width = c.width; grab.height = c.height;
+        const W = send.width, X = v => Math.max(0, v * W / 100 - strip);
+        if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, false, "NOT SURE", 8); }
+      }
+      setState("warn", "AI isn't sure this is your item", "<q>" + esc(data.where || "Maybe here") + "</q><br>Check the label. If it's right, tap Save spot. If not, keep looking.<br><small>Answered in " + secs + "s" + left + "</small>"); }
     else if (data.found) { buzz([150, 80, 150]);
       // The AI's rough spot, as percent of the photo. Drawn loose: it points you at the item, not a perfect outline.
       const b = Array.isArray(data.box) && data.box.length === 4 ? data.box.map(Number) : null;
@@ -904,12 +1010,12 @@ $("aiBtn").onclick = async () => {
       // Log it (it waits in the review queue), with the words on this frame so the local matcher can be replayed on it later.
       const lb = lastLocal && lastLocal.name === name && Date.now() - lastLocal.at < 120e3 ? { score: lastLocal.score, text: lastLocal.text } : null;
       const ai = { found: !!data.found, where: String(data.where || "").slice(0, 120), shelf: data.shelf || null, confidence: data.confidence || null,
-        tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic, stop: data.stop || null, partial: !!data.partial, reads_left: data.reads_left ?? null };
+        tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic, stop: data.stop || null, partial: !!data.partial, reads_left: data.reads_left ?? null, unsure: !!unsure };
       const scanP = (async () => {
         let ocr = null; try { const d = await recognize(c, "11"); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
         return logScan({ method: "ai", found: !!data.found, item: name, matched: ai.where, box: aiBox, photo: c, W: c.width, H: c.height, ai, local_best: lb, ocr });
       })();
-      if (data.found) {
+      if (data.found && !unsure) {
         // Save the spot with no questions: the shelf height comes from the AI's look at this photo
         // (its "shelf" answer, else where its box sits), the aisle from the order screenshot.
         const lv = aiLevel(data.shelf, aiBox, c.height);
@@ -918,7 +1024,7 @@ $("aiBtn").onclick = async () => {
           const ok = saveSpot("found", { aisle: shotLoc && shotLoc.aisle || "", zone: shotCold ? "Cooler" : "", level: lv, note: "AI: " + String(data.where || "").slice(0, 60) });
           if (ok) { auto = lastAuto; finishAuto(lv); }
         }
-        lastFind = { scanP, name, at: Date.now(), ai: true, auto }; $("undoBtn").hidden = false; if (aiBox) learnFromAI(c, aiBox, name, scanP);
+        lastFind = { scanP, name, at: Date.now(), ai: true, auto, idx: current }; clearTimeout(prevTimer); prevFind = null; $("undoBtn").textContent = "Wrong item"; $("undoBtn").hidden = false; if (aiBox) learnFromAI(c, aiBox, name, scanP);
         markCurrent("found");
         aiFound = { saved: !!auto, lv };
       }
@@ -947,8 +1053,21 @@ function aiLevel(shelf, box, h) {
 // Wrong item?: undo the auto-save, forget what this find taught, and send it to the review queue.
 $("undoBtn").onclick = async () => {
   stopNext();
-  const f = lastFind; lastFind = null; $("undoBtn").hidden = true; $("levelRow").hidden = true;
+  const f = lastFind || prevFind; lastFind = null; prevFind = null; clearTimeout(prevTimer); $("undoBtn").hidden = true; $("undoBtn").textContent = "Wrong item"; $("levelRow").hidden = true;
   if (f) { forgetFind(f); markScan(f.scanP, "wrong"); }
+  // The next item already loaded: put the wrong one back on the list, and keep going with the one on screen.
+  if (f && f.moved) {
+    const r = f.auto && f.auto === lastAuto ? lastAuto : null;
+    if (r) { lastAuto = null; r.shared = true; saveMap(r.prevMap);
+      if (sb && sbUser && r.sharedId) { await sb.from("spots").delete().eq("id", r.sharedId); delete teamCache[r.e.store]; fetchTeam(r.e.store); } }
+    const it = order[f.idx];
+    if (it && sameItem(it.name, f.name)) {
+      it.status = ""; saveOrder(); drawList();
+      if (it.sid) { try { const x = JSON.parse(localStorage.getItem("ss-shelfie-found") || "[]").filter(y => y.sid !== it.sid); localStorage.setItem("ss-shelfie-found", JSON.stringify(x)); } catch {} }
+    }
+    setState("", "Marked as wrong", esc(f.name) + " is back on the list" + (r ? " and that spot wasn't kept" : "") + ". " + (sb && sbUser ? "It goes to review so Shelf Spotter learns from it. " : "") + "Still looking for " + q(nameVal()) + ".");
+    return;
+  }
   const r = f && f.auto === lastAuto ? lastAuto : (!f ? lastAuto : null);
   if (r) { lastAuto = null; r.shared = true; saveMap(r.prevMap);
     if (sb && sbUser && r.sharedId) { await sb.from("spots").delete().eq("id", r.sharedId); delete teamCache[r.e.store]; fetchTeam(r.e.store); } }
@@ -957,16 +1076,20 @@ $("undoBtn").onclick = async () => {
 };
 $("resumeBtn").onclick = () => {
   stopNext();
-  if (lastFind && $("resumeBtn").textContent === "Next item") { markScan(lastFind.scanP, "right"); if (lastFind.code) shareLearned(lastFind.scanP, lastFind.name, { code: lastFind.code }, "tag"); }
+  const goingOn = lastFind && $("resumeBtn").textContent === "Next item";
+  if (goingOn) { markScan(lastFind.scanP, "right"); if (lastFind.code) shareLearned(lastFind.scanP, lastFind.name, { code: lastFind.code }, "tag"); }
+  // "Wrong item" stays a minute and a half after the next item loads, for the one just found.
+  clearTimeout(prevTimer); prevFind = goingOn ? { ...lastFind, moved: true } : null;
   lastFind = null;
-  finishAuto(""); $("undoBtn").hidden = true;
+  finishAuto(""); $("undoBtn").hidden = !prevFind;
+  if (prevFind) { $("undoBtn").textContent = "Last one was wrong"; prevTimer = setTimeout(() => { prevFind = null; if (!lastFind) { $("undoBtn").hidden = true; $("undoBtn").textContent = "Wrong item"; } }, 90e3); }
   if (order.length && order[current] && order[current].status && sameItem(order[current].name, nameVal())) { $("resumeBtn").textContent = "Keep scanning"; if (nextItem()) return; } frozen.style.display = "none"; clearOverlay(); $("resumeBtn").hidden = true; $("pauseBtn").hidden = false; paused = false; loop(); };
 
 // How sure a match must be. On real Fry's and Sprouts tags: right tag 0.74-0.90, closest look-alike 0.48.
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-12-learn";
+const APP_VERSION = "2026-12-15-zoom";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -1055,13 +1178,17 @@ function colorWord(name, words, boxes) {
   if (!boxes.length) return null;
   const toks = TagMatch.itemTokens(name).filter(t => t.length >= 4);
   for (const b of boxes) {
-    const pad = (b[2] - b[0]) * 0.2;
+    const pad = (b[2] - b[0]) * 0.2, hits = new Set(); let first = null;
     for (const w of words) {
       const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
       if ((w.conf != null && w.conf < 50) || cx < b[0] - pad || cx > b[2] + pad || cy < b[1] - pad || cy > b[3] + pad) continue;
       const T = w.text.toUpperCase().replace(/[’']/g, "").replace(/[^A-Z0-9]/g, "");
-      if (T.length >= 4 && toks.some(t => TagMatch.tokScore(t, T) >= 0.7)) return { score: 0.9, text: "label " + w.text, box: b, how: "color" };
+      if (T.length < 4) continue;
+      const t = toks.find(t => TagMatch.tokScore(t, T) >= 0.7);
+      if (t) { hits.add(t); first = first || w; }
     }
+    // One word of the name isn't enough when the name has more: "PROGRESSO" alone is any Progresso can.
+    if (first && (hits.size >= 2 || toks.length <= 1)) return { score: 0.9, text: "label " + first.text, box: b, how: "color" };
   }
   return null;
 }
@@ -1101,11 +1228,11 @@ async function loop() {
       frameOcr = { w: words, tw: [] };
       // Blue box + any word of the item's name inside it ("BEANS") = found. Checked before the slow price-tag reading.
       const cw = colorWord(name, words, colorPicks);
-      if (cw) { found(snap, cw, null, true, ""); break; }
+      if (cw && found(snap, cw, null, true, "")) break;
       const lab = labelMatch(name, words);
       const lrn = learnedMatch(name, words);
-      if (lrn) { found(snap, lrn, null, true, ""); break; }
-      if (lab && (lab.score >= TUNING.LABEL_AT || (lab.vcov >= TUNING.LABEL_VCOV_AT && !lab.odd && lab.score >= TUNING.LABEL_LOW_AT))) { found(snap, { ...lab, text: "label " + lab.text }, null, true, ""); break; }
+      if (lrn && found(snap, lrn, null, true, "")) break;
+      if (lab && (lab.score >= TUNING.LABEL_AT || (lab.vcov >= TUNING.LABEL_VCOV_AT && !lab.odd && lab.score >= TUNING.LABEL_LOW_AT))) { if (found(snap, { ...lab, text: "label " + lab.text }, null, true, "")) break; }
       // Then the shelf-tag rows, enlarged so the small print is readable.
       const bands = TagMatch.tagBands(words, grab.width, grab.height);
       let tagWords = [];
@@ -1122,7 +1249,7 @@ async function loop() {
       }
       const res = TagMatch.find(name, tagWords);
       const best = res[0];
-      if (best && best.score >= MATCH_AT) { const code = await codeNear(snap, tagWords, best.box); found(snap, best, res[1], true, code); break; }
+      if (best && best.score >= MATCH_AT) { const code = await codeNear(snap, tagWords, best.box); if (found(snap, best, res[1], true, code)) break; continue; }
       if (best && best.score >= MAYBE_AT) { hint(best); continue; }
       if (lab && lab.score >= TUNING.LABEL_LOW_AT) { hint({ ...lab, text: "label " + lab.text }); continue; }
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
@@ -1174,12 +1301,46 @@ function drawColor(boxes) {
   for (const b of boxes) { const [x0, y0] = m(b[0], b[1]), [x1, y1] = m(b[2], b[3]); g.strokeRect(x0, y0, x1 - x0, y1 - y0); }
   g.restore();
 }
+// Wrong-item check: what kind of product the words by the box say, against what the order asks for.
+// "Progresso Lentil Soup" is not the Progresso chili next to it, even when the brand and colours match.
+const KINDS = ["soup", "chili", "stew", "broth", "stock", "beans", "sauce", "salsa", "pasta", "noodles", "rice", "cereal", "oatmeal", "chips", "crackers",
+  "cookies", "bars", "juice", "soda", "water", "milk", "creamer", "cheese", "yogurt", "butter", "bread", "tortillas", "oil", "vinegar", "dressing", "ketchup",
+  "mustard", "mayonnaise", "jam", "jelly", "tea", "coffee", "candy", "gum", "shampoo", "conditioner", "soap", "detergent", "wipes", "diapers", "vodka",
+  "wine", "beer", "lotion", "cream", "spray", "powder", "seasoning", "gravy", "frosting", "syrup", "pudding", "gelatin", "pickles", "olives", "tuna", "spam"];
+const VARIETIES = ["lentil", "minestrone", "chicken", "beef", "pork", "turkey", "tomato", "vegetable", "clam", "potato", "mushroom", "onion", "split", "black",
+  "pinto", "kidney", "refried", "garbanzo", "navy", "corn", "pea", "peas", "green", "cheddar", "mozzarella", "parmesan", "swiss", "strawberry", "grape",
+  "apple", "orange", "cherry", "vanilla", "chocolate", "peach", "mango", "lemon", "lime", "original", "spicy", "mild", "hot"];
+const kindWords = t => { const W = (" " + String(t).toLowerCase().replace(/[^a-z]+/g, " ") + " ");
+  const has = k => W.includes(" " + k + " ") || W.includes(" " + k + "s ") || (k.endsWith("s") && W.includes(" " + k.slice(0, -1) + " "));
+  return { kinds: KINDS.filter(has), vars: VARIETIES.filter(has) }; };
+function wordsNear(box, words) {
+  if (!box || !words) return "";
+  const w = box[2] - box[0], h = box[3] - box[1], x0 = box[0] - w * 0.5, x1 = box[2] + w * 0.5, y0 = box[1] - h * 0.6, y1 = box[3] + h * 0.6;
+  return words.filter(t => (t.conf == null || t.conf > 55) && (t.x0 + t.x1) / 2 > x0 && (t.x0 + t.x1) / 2 < x1 && (t.y0 + t.y1) / 2 > y0 && (t.y0 + t.y1) / 2 < y1).map(t => t.text).join(" ");
+}
+function typeClash(item, seen) {
+  const want = kindWords(item), got = kindWords(seen);
+  const otherKind = got.kinds.find(k => !want.kinds.includes(k)), missingKind = want.kinds.length && !want.kinds.some(k => got.kinds.includes(k));
+  if (otherKind && missingKind) return { saw: otherKind, want: want.kinds[0] };
+  const otherVar = got.vars.find(v => !want.vars.includes(v)), missingVar = want.vars.length && !want.vars.some(v => got.vars.includes(v));
+  if (otherVar && missingVar && VARIETIES.indexOf(otherVar) < 26) return { saw: otherVar, want: want.vars[0] };
+  return null;
+}
+function notSure(best, why) {
+  drawBoxes(null, best, false, "NOT SURE"); buzz([40, 40, 40]);
+  lastLocal = { name: nameVal(), score: best.score, text: "clash " + String(best.text).slice(0, 100), at: Date.now() };
+  setState("warn", "Not sure it's your item", `This looks like ${esc(why.saw)}, not ${esc(why.want)}. Check the label, keep looking nearby, or tap Ask AI.`);
+}
 function hint(best) {
   lastLocal = { name: nameVal(), score: best.score, text: String(best.text).slice(0, 120), at: Date.now() };
   drawBoxes(null, best, false); buzz([40]); // short tap: close, not sure yet
   setState("scan", "Maybe here", /^label /.test(best.text) ? `Package might be it: ${q(best.text.slice(6))}. Get closer to the name.` : `Possible tag ${q(best.text)}. Hold steady on it.`);
 }
 function found(snap, best, second, strong, code) {
+  if (!/^barcode/.test(best.text)) {
+    const why = typeClash(nameVal(), best.text.replace(/^(label|learned) /, "") + " " + wordsNear(best.box, frameOcr && frameOcr.w));
+    if (why) { notSure(best, why); return false; }
+  }
   paused = true; buzz([150, 80, 150]);
   const byCode = /^barcode/.test(best.text), byLearned = /^learned /.test(best.text), byLabel = /^label /.test(best.text) || byLearned, hadCode = codeFor(nameVal());
   if (code && !byCode) learnCode(nameVal(), code);
@@ -1204,13 +1365,14 @@ function found(snap, best, second, strong, code) {
   } else if (!storeKey()) msg += " Pick the store at the top and finds will save themselves.";
   const method = best.how || (byCode ? "barcode" : byLearned ? "learned" : byLabel ? "label" : "tag"), fname = nameVal();
   const scanP = logScan({ method, item: fname, score: best.score, matched: best.text, box: best.box, photo: snap, W: snap.width, H: snap.height, ocr: frameOcr });
-  lastFind = { scanP, name: fname, at: Date.now(), code: code && !byCode && !sameCode(code, hadCode) ? code : "", auto: storeKey() && !recent ? lastAuto : null };
-  $("undoBtn").hidden = false;
+  lastFind = { scanP, name: fname, idx: current, at: Date.now(), code: code && !byCode && !sameCode(code, hadCode) ? code : "", auto: storeKey() && !recent ? lastAuto : null };
+  clearTimeout(prevTimer); prevFind = null; $("undoBtn").textContent = "Wrong item"; $("undoBtn").hidden = false;
   markCurrent("found"); // ticks it off the order list, saved or not
   setState("go", "Found it", msg + nextLine());
   $("resumeBtn").textContent = order.some(it => !it.status) ? "Next item" : "Keep scanning";
   $("pauseBtn").hidden = true; $("resumeBtn").hidden = false;
   autoNext();
+  return true;
 }
 // Found it: the next item on the order loads by itself a few seconds later ("Wrong item?" stops it).
 let nextTimer = 0;
@@ -1251,6 +1413,26 @@ function drawBoxes(snap, best, strong, label, pad) {
   }
 }
 addEventListener("resize", () => { if (frozen.style.display === "block") clearOverlay(); });
+// Tap the still photo (a find, or an Ask AI shot) to see it full screen, with the yellow box, and pinch to zoom.
+// The next item waits while it's open.
+function photoWithBox() {
+  const fw = frozen.width, fh = frozen.height; if (!fw || !fh) return "";
+  const c = document.createElement("canvas"); c.width = fw; c.height = fh; const g = c.getContext("2d");
+  g.drawImage(frozen, 0, 0);
+  try {
+    const W = overlay.clientWidth, H = overlay.clientHeight, d = devicePixelRatio, s = Math.min(W / fw, H / fh), ox = (W - fw * s) / 2, oy = (H - fh * s) / 2;
+    if (overlay.width && s > 0) g.drawImage(overlay, ox * d, oy * d, fw * s * d, fh * s * d, 0, 0, fw, fh);
+  } catch {}
+  return c.toDataURL("image/jpeg", 0.92);
+}
+$("cam").addEventListener("click", () => {
+  if (frozen.style.display !== "block") return;
+  const u = photoWithBox(); if (!u) return;
+  const waiting = !$("resumeBtn").hidden && $("resumeBtn").textContent === "Next item";
+  stopNext();
+  if (waiting) { const d = $("detail"); d.innerHTML = d.innerHTML.replace(/<br><small>Next: [^<]* in \d+ s\.<\/small>/, "<br><small>Tap Next item when you're ready.</small>"); }
+  zoomOpen(u, "The shelf photo");
+});
 
 // ---------- Item picture: cut the product photo out of the Dasher screenshot ----------
 function cropProduct(c, ls) {
@@ -1282,7 +1464,7 @@ function setPic(url) {
   try { url ? localStorage.setItem("ss-pic", url) : localStorage.removeItem("ss-pic"); } catch {}
 }
 try { const u = localStorage.getItem("ss-pic"); if (u) setPic(u); } catch {}
-$("pic").onclick = () => { $("big").hidden = false; };
+$("pic").onclick = () => { const u = $("bigImg").src; if (u) zoomOpen(u, "The item you're looking for"); else $("big").hidden = false; };
 $("big").onclick = () => { $("big").hidden = true; };
 // Typing a different name by hand means the old picture no longer applies.
 $("itemName").addEventListener("input", () => { finishAuto(""); setPic(null); shotPrice = 0; shotSpirits = false; shotCold = false; shotLoc = null; });
@@ -1371,8 +1553,28 @@ function useItem(it) {
 }
 // Shelfie opens Shelf Spotter on one item from its list: the name, the product picture from the
 // order screenshot (for colour matching and Ask AI), and where the screenshot says it is.
+// Shelfie says which store you're at, so finds save themselves with no store to pick here.
+const CHAINS = [[/fry|kroger|smith|king soop|ralph|qfc|fred meyer|dillon/i, "Fry's / Kroger"], [/safeway|albertson|vons|pavilions|randall|tom thumb|acme|jewel|shaw/i, "Safeway / Albertsons"],
+  [/bashas/i, "Bashas'"], [/walmart|wal-mart/i, "Walmart"], [/target/i, "Target"], [/dollar general/i, "Dollar General"], [/dollar tree/i, "Dollar Tree"],
+  [/family dollar/i, "Family Dollar"], [/walgreen/i, "Walgreens"], [/\bcvs\b/i, "CVS"], [/circle k|gas|chevron|shell|quiktrip|qt\b|maverik|76\b/i, "Circle K / gas station"]];
+function storeFromShelfie(st) {
+  if (!st || !(st.name || st.chain)) return;
+  const words = (st.name || "") + " " + (st.chain || "");
+  const chain = (CHAINS.find(([re]) => re.test(words)) || [null, "Other"])[1];
+  // Which one: the part of the store's name after the chain ("Fry's Food And Drug - Sahuarita" -> Sahuarita),
+  // else the store's own name for a store Shelf Spotter has no chain for, else its town.
+  const after = (st.name || "").split(/\s+[-\u2013@]\s+/)[1];
+  // Town plus street, so two stores of one chain in a town keep their own spots ("Green Valley · 240 W Continental Rd").
+  const parts = (st.address || "").split(",").map(x => x.trim()).filter(Boolean);
+  const town = parts.length > 1 ? parts[parts.length - 1] + " · " + parts[0] : parts[0] || "";
+  const branch = (after || (chain === "Other" ? st.name : "") || town || "").trim().slice(0, 60);
+  $("store").value = chain; $("branch").value = branch;
+  try { localStorage.setItem("ss-store", chain); localStorage.setItem("ss-branch", branch); } catch {}
+  lastHintFor = null;
+}
 window.shelfieUseItem = it => { try {
   it = it || {};
+  if (it.store) storeFromShelfie(it.store);
   if (Array.isArray(it.queue)) {
     // The whole walk from Shelfie, in store order: this item first, then the rest.
     const pick = x => ({ name: cleanName(x.name || ""), pic: x.pic || null, price: x.price || 0, loc: x.loc || null, section: x.section || "", sid: x.sid || "" });
