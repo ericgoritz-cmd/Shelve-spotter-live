@@ -887,7 +887,10 @@ $("aiBtn").onclick = async () => {
     if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
     let aiBox = null;
-    if (err) setState("stop", "AI couldn't help", esc(err));
+    // Free AI reads left on this account (counted on the server).
+    const left = data && data.reads_left != null ? " · " + data.reads_left + " free AI read" + (data.reads_left === 1 ? "" : "s") + " left" : "";
+    if (data && data.out_of_reads) setState("stop", "Out of free AI reads", "You've used all 50 of your free AI reads. Scanning with the camera still works.");
+    else if (err) setState("stop", "AI couldn't help", esc(err));
     else if (data.found) { buzz([150, 80, 150]);
       // The AI's rough spot, as percent of the photo. Drawn loose: it points you at the item, not a perfect outline.
       const b = Array.isArray(data.box) && data.box.length === 4 ? data.box.map(Number) : null;
@@ -895,13 +898,13 @@ $("aiBtn").onclick = async () => {
         grab.width = c.width; grab.height = c.height;
         const W = send.width, X = v => Math.max(0, v * W / 100 - strip); // whole-image % back to the shelf photo
         if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, true, "AI SAYS HERE", 8); }
-      } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + "</small>"); }
-    else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + "</small>");
+      } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + left + "</small>"); }
+    else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + left + "</small>");
     if (!err && data) {
       // Log it (it waits in the review queue), with the words on this frame so the local matcher can be replayed on it later.
       const lb = lastLocal && lastLocal.name === name && Date.now() - lastLocal.at < 120e3 ? { score: lastLocal.score, text: lastLocal.text } : null;
       const ai = { found: !!data.found, where: String(data.where || "").slice(0, 120), shelf: data.shelf || null, confidence: data.confidence || null,
-        tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic };
+        tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic, stop: data.stop || null, partial: !!data.partial, reads_left: data.reads_left ?? null };
       const scanP = (async () => {
         let ocr = null; try { const d = await recognize(c, "11"); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
         return logScan({ method: "ai", found: !!data.found, item: name, matched: ai.where, box: aiBox, photo: c, W: c.width, H: c.height, ai, local_best: lb, ocr });
