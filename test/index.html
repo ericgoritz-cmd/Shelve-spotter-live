@@ -729,7 +729,7 @@ $("torchBtn").onclick = async () => {
   try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); $("torchBtn").textContent = torchOn ? "Light on" : "Light off"; }
   catch { torchOn = false; $("torchBtn").hidden = true; }
 };
-$("pauseBtn").onclick = () => { paused = !paused; $("pauseBtn").textContent = paused ? "Resume" : "Pause"; if (!paused) loop(); else setState("", "Paused", "Tap Resume to keep scanning."); };
+$("pauseBtn").onclick = () => { stopNext(); paused = !paused; $("pauseBtn").textContent = paused ? "Resume" : "Pause"; if (!paused) loop(); else setState("", "Paused", "Tap Resume to keep scanning."); };
 // ---------- Learning from scans (Supabase tables "scans" and "learned", bucket "scan-photos") ----------
 // Every find and every Ask AI answer is logged with a shrunk photo and the words read, for review and retraining.
 // What the AI finds is remembered (words on the package, the tag's barcode) so the same item matches on the phone next time.
@@ -909,14 +909,44 @@ $("aiBtn").onclick = async () => {
         let ocr = null; try { const d = await recognize(c, "11"); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
         return logScan({ method: "ai", found: !!data.found, item: name, matched: ai.where, box: aiBox, photo: c, W: c.width, H: c.height, ai, local_best: lb, ocr });
       })();
-      if (data.found) { lastFind = { scanP, name, at: Date.now(), ai: true }; $("undoBtn").hidden = false; if (aiBox) learnFromAI(c, aiBox, name, scanP); }
+      if (data.found) {
+        // Save the spot with no questions: the shelf height comes from the AI's look at this photo
+        // (its "shelf" answer, else where its box sits), the aisle from the order screenshot.
+        const lv = aiLevel(data.shelf, aiBox, c.height);
+        let auto = null;
+        if (storeKey() && sameItem(name, nameVal())) {
+          const ok = saveSpot("found", { aisle: shotLoc && shotLoc.aisle || "", zone: shotCold ? "Cooler" : "", level: lv, note: "AI: " + String(data.where || "").slice(0, 60) });
+          if (ok) { auto = lastAuto; finishAuto(lv); }
+        }
+        lastFind = { scanP, name, at: Date.now(), ai: true, auto }; $("undoBtn").hidden = false; if (aiBox) learnFromAI(c, aiBox, name, scanP);
+        markCurrent("found");
+        aiFound = { saved: !!auto, lv };
+      }
     }
   } catch (e) { setState("stop", "AI couldn't help", esc(String(e && e.message || e))); }
   aiBusy = false; $("aiBtn").textContent = "Ask AI where it is";
   $("pauseBtn").hidden = true; $("resumeBtn").textContent = "Keep scanning"; $("resumeBtn").hidden = false;
+  if (aiFound) {
+    const d = $("detail");
+    if (aiFound.saved) d.innerHTML += "<br><b>Spot saved" + (aiFound.lv ? " (" + aiFound.lv.toLowerCase() + " shelf)" : "") + ".</b>";
+    else if (!storeKey()) d.innerHTML += "<br>Pick the store at the top and finds will save themselves.";
+    if (order.some(it => !it.status)) { $("resumeBtn").textContent = "Next item"; d.innerHTML += nextLine(); autoNext(); }
+    aiFound = null;
+  }
 };
+let aiFound = null;
+// The AI's shelf answer as Top / Middle / Low; when it says "unknown", the middle of its box in the photo decides.
+function aiLevel(shelf, box, h) {
+  const s = String(shelf || "").toLowerCase();
+  if (/top|upper|high/.test(s)) return "Top";
+  if (/bottom|low/.test(s)) return "Low";
+  if (/middle|mid|eye/.test(s)) return "Middle";
+  if (box && h) { const y = (box[1] + box[3]) / 2 / h; return y < 0.38 ? "Top" : y > 0.62 ? "Low" : "Middle"; }
+  return "";
+}
 // Wrong item?: undo the auto-save, forget what this find taught, and send it to the review queue.
 $("undoBtn").onclick = async () => {
+  stopNext();
   const f = lastFind; lastFind = null; $("undoBtn").hidden = true; $("levelRow").hidden = true;
   if (f) { forgetFind(f); markScan(f.scanP, "wrong"); }
   const r = f && f.auto === lastAuto ? lastAuto : (!f ? lastAuto : null);
@@ -926,6 +956,7 @@ $("undoBtn").onclick = async () => {
   setState("", "Marked as wrong", (r ? "That spot wasn't kept. " : "") + (f && sb && sbUser ? "It goes to review so Shelf Spotter learns from it. " : "") + "Keep scanning to find the right one.");
 };
 $("resumeBtn").onclick = () => {
+  stopNext();
   if (lastFind && $("resumeBtn").textContent === "Next item") { markScan(lastFind.scanP, "right"); if (lastFind.code) shareLearned(lastFind.scanP, lastFind.name, { code: lastFind.code }, "tag"); }
   lastFind = null;
   finishAuto(""); $("undoBtn").hidden = true;
@@ -1167,20 +1198,32 @@ function found(snap, best, second, strong, code) {
     const known = levelFromShelf(shotLoc && shotLoc.shelf) || knownLevel(nameVal());
     const ok = saveSpot("found", { aisle: shotLoc && shotLoc.aisle || "", zone: shotCold ? "Cooler" : "",
       level: known, note: (code ? "code: " + code + " " : "") + "tag: " + pretty(best.text).slice(0, 60) });
+    // No Top / Middle / Low question: the shelf comes from the screenshot, what's already known, or an Ask AI photo.
     const lv = lastAuto && lastAuto.e.level;
-    if (ok && lv) { msg += " <b>Spot saved (" + lv.toLowerCase() + " shelf).</b>"; finishAuto(lv); }
-    else if (ok) { msg += " <b>Spot saved. Which shelf: top, middle or low?</b>"; $("levelRow").hidden = false; }
+    if (ok) { msg += " <b>Spot saved" + (lv ? " (" + lv.toLowerCase() + " shelf)" : "") + ".</b>"; finishAuto(lv || ""); }
   } else if (!storeKey()) msg += " Pick the store at the top and finds will save themselves.";
   const method = best.how || (byCode ? "barcode" : byLearned ? "learned" : byLabel ? "label" : "tag"), fname = nameVal();
   const scanP = logScan({ method, item: fname, score: best.score, matched: best.text, box: best.box, photo: snap, W: snap.width, H: snap.height, ocr: frameOcr });
   lastFind = { scanP, name: fname, at: Date.now(), code: code && !byCode && !sameCode(code, hadCode) ? code : "", auto: storeKey() && !recent ? lastAuto : null };
   $("undoBtn").hidden = false;
   markCurrent("found"); // ticks it off the order list, saved or not
-  const more = order.some(it => !it.status);
-  setState("go", "Found it", msg);
-  $("resumeBtn").textContent = more ? "Next item" : "Keep scanning";
+  setState("go", "Found it", msg + nextLine());
+  $("resumeBtn").textContent = order.some(it => !it.status) ? "Next item" : "Keep scanning";
   $("pauseBtn").hidden = true; $("resumeBtn").hidden = false;
+  autoNext();
 }
+// Found it: the next item on the order loads by itself a few seconds later ("Wrong item?" stops it).
+let nextTimer = 0;
+const NEXT_IN = 4;
+function nextLine() { const n = order.find(it => !it.status); return n ? "<br><small>Next: " + esc(n.name) + " in " + NEXT_IN + " s.</small>" : "<br><small>That's the whole order.</small>"; }
+function autoNext() { clearTimeout(nextTimer); if (order.some(it => !it.status)) nextTimer = setTimeout(() => { if (!$("resumeBtn").hidden && $("resumeBtn").textContent === "Next item") $("resumeBtn").click(); }, NEXT_IN * 1000); }
+const stopNext = () => clearTimeout(nextTimer);
+// Shelfie hands over the rest of the walk with the first item, and reads back what was found.
+function reportFound(level) {
+  const it = order[current]; if (!it || !it.sid) return;
+  try { const f = JSON.parse(localStorage.getItem("ss-shelfie-found") || "[]"); f.push({ sid: it.sid, name: it.name, level: level || "", at: Date.now() }); localStorage.setItem("ss-shelfie-found", JSON.stringify(f.slice(-100))); } catch {}
+}
+window.shelfieTakeFound = () => { let f = "[]"; try { f = localStorage.getItem("ss-shelfie-found") || "[]"; localStorage.removeItem("ss-shelfie-found"); } catch {} return f; };
 const q = t => "<q>" + esc(pretty(t)) + "</q>";
 function buzz(p) { const now = Date.now(); if (now - lastBuzz < 1500) return; lastBuzz = now; try { navigator.vibrate && navigator.vibrate(p); } catch {} }
 
@@ -1328,7 +1371,15 @@ function useItem(it) {
 }
 // Shelfie opens Shelf Spotter on one item from its list: the name, the product picture from the
 // order screenshot (for colour matching and Ask AI), and where the screenshot says it is.
-window.shelfieUseItem = it => { try { useItem(it || {}); return true; } catch (e) { return false; } };
+window.shelfieUseItem = it => { try {
+  it = it || {};
+  if (Array.isArray(it.queue)) {
+    // The whole walk from Shelfie, in store order: this item first, then the rest.
+    const pick = x => ({ name: cleanName(x.name || ""), pic: x.pic || null, price: x.price || 0, loc: x.loc || null, section: x.section || "", sid: x.sid || "" });
+    order = [pick(it), ...it.queue.map(pick)].filter(x => x.name); current = 0; saveOrder(); drawList();
+    useItem(order[0]); setMini(true);
+  } else useItem(it);
+  return true; } catch (e) { return false; } };
 
 // The checklist
 let order = [], current = -1;
@@ -1364,6 +1415,8 @@ function selectItem(i) { current = i; saveOrder(); useItem(order[i]); drawList()
 function markCurrent(status) {
   if (current < 0 || !order[current] || !sameItem(order[current].name, nameVal())) return;
   order[current].status = status; saveOrder(); drawList(); if (document.querySelector(".top").classList.contains("mini")) setMini(true);
+  if (status === "found") reportFound(lastAuto && sameItem(lastAuto.e.item, nameVal()) ? lastAuto.e.level : "");
+  else if (!status && order[current].sid) { try { const f = JSON.parse(localStorage.getItem("ss-shelfie-found") || "[]").filter(x => x.sid !== order[current].sid); localStorage.setItem("ss-shelfie-found", JSON.stringify(f)); } catch {} }
 }
 function nextItem() {
   const n = order.findIndex((it, i) => i > current && !it.status), first = order.findIndex(it => !it.status);
