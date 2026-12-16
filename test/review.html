@@ -104,7 +104,67 @@ async function start() {
   if (!data.session) { $("signin").hidden = false; $("status").textContent = ""; return; }
   const { data: ok } = await sb.rpc("is_reviewer");
   if (!ok) { $("status").textContent = "This account isn't a reviewer. Run the last line of supabase-learning.sql with your email."; return; }
-  $("signin").hidden = true; $("tabs").hidden = false; load();
+  $("signin").hidden = true;
+  if (new URLSearchParams(location.search).has("sonnet")) { sonnetTest(); return; }
+  $("tabs").hidden = false; load();
+}
+
+// ---------- One-off Sonnet test (Eric, Dec 16): each saved Ask AI shot again on Sonnet 5.5, side by side with the first answer ----------
+// Open review.html?sonnet=1 and tap Run. The full photo first; where Sonnet is unsure or doesn't find it, a second look at a tight crop.
+// Stops by itself before $0.90 of AI credit. Nothing in the app changes.
+async function sonnetTest() {
+  const box = document.createElement("section"); box.className = "card";
+  box.innerHTML = '<h2 style="margin:0">Sonnet test on your Ask AI shots</h2><p class="note" id="stNote">Loading your Ask AI shots…</p>' +
+    '<button class="btn ok" id="stRun" type="button" hidden>Run</button><div id="stOut" style="display:grid;gap:8px"></div>';
+  $("list").innerHTML = ""; $("list").appendChild(box); $("status").textContent = "";
+  const got = await Promise.all(["pending", "none", "approved", "rejected"].map(q => sb.rpc("review_queue", { p_review: q, p_limit: 200 })));
+  const rows = got.flatMap(g => g.data || []).filter(r => r.method === "ai" && r.photo_path).sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+  $("stNote").textContent = rows.length + " Ask AI shots with a photo. Each costs about a cent on Sonnet. Tap Run and keep this page open (2 to 4 minutes).";
+  $("stRun").hidden = false;
+  $("stRun").onclick = async () => {
+    $("stRun").hidden = true; let spent = 0, done = 0; const results = [];
+    const { data: { session } } = await sb.auth.getSession();
+    const ask = async (r, img, look) => {
+      const res = await fetch(CONFIG.supabaseUrl + "/functions/v1/sonnet-test", { method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + session.access_token, apikey: CONFIG.supabaseKey },
+        body: JSON.stringify({ scan_id: r.id, item: r.item, image: img, look }) });
+      const j = await res.json(); if (!res.ok) throw new Error(j.error || res.status); spent += j.cost || 0; return j;
+    };
+    const jpeg = (bmp, sx, sy, sw, sh) => { const c = document.createElement("canvas"); const k = Math.min(1, 1568 / Math.max(sw, sh));
+      c.width = Math.round(sw * k); c.height = Math.round(sh * k); c.getContext("2d").drawImage(bmp, sx, sy, sw, sh, 0, 0, c.width, c.height); return c.toDataURL("image/jpeg", 0.85); };
+    const one = async r => {
+      const row = document.createElement("p"); row.className = "note"; row.style.margin = "0"; $("stOut").appendChild(row);
+      try {
+        const { data } = await sb.storage.from("scan-photos").createSignedUrl(r.photo_path, 600);
+        const bmp = await createImageBitmap(await (await fetch(data.signedUrl)).blob());
+        const s1 = await ask(r, jpeg(bmp, 0, 0, bmp.width, bmp.height), "full"); let s2 = null;
+        if (spent < 0.85 && (!s1.found || s1.confidence !== "high")) {
+          // Second look: a tight crop around Sonnet's box, else around the first answer's box.
+          let b = Array.isArray(s1.box) && s1.box.length === 4 ? s1.box.map((v, i) => v / 100 * (i % 2 ? bmp.height : bmp.width)) : null;
+          if (!b && r.box && r.frame_w) b = r.box.map((v, i) => v * (i % 2 ? bmp.height / r.frame_h : bmp.width / r.frame_w));
+          if (b) { const w = b[2] - b[0], h = b[3] - b[1], x0 = Math.max(0, b[0] - w * .6 - 40), y0 = Math.max(0, b[1] - h * .6 - 40),
+              x1 = Math.min(bmp.width, b[2] + w * .6 + 40), y1 = Math.min(bmp.height, b[3] + h * .6 + 40);
+            s2 = await ask(r, jpeg(bmp, x0, y0, x1 - x0, y1 - y0), "crop"); }
+        }
+        const o = r.ai || {}, first = o.model ? o.model.replace("claude-", "") : "cut off";
+        const fin = s2 || s1;
+        // Same answer = both say not found, or both found it in the same spot (the boxes overlap). Sonnet's crop box is inside the crop, so the spot comes from its full-photo box.
+        const sb1 = Array.isArray(s1.box) && s1.box.length === 4 && r.frame_w ? s1.box.map((v, i) => v / 100 * (i % 2 ? r.frame_h : r.frame_w)) : null;
+        const overlap = r.box && sb1 ? Math.min(r.box[2], sb1[2]) > Math.max(r.box[0], sb1[0]) && Math.min(r.box[3], sb1[3]) > Math.max(r.box[1], sb1[1]) : null;
+        const agree = !!o.found === !!fin.found && (!o.found || overlap !== false);
+        results.push({ id: r.id, item: r.item, first, o_found: !!o.found, o_conf: o.confidence || "", s_found: !!s1.found, s_conf: s1.confidence || "", s2_found: s2 ? !!s2.found : null, s2_conf: s2 ? s2.confidence || "" : null, agree, overlap, cost: (s1.cost || 0) + (s2 ? s2.cost || 0 : 0), secs: s1.secs });
+        row.innerHTML = "<b>" + esc(r.item.slice(0, 60)) + "</b><br>" + esc(first) + ": " + (o.found ? "found (" + esc(o.confidence || "") + ") " + esc(o.where || "") : "not found") +
+          "<br>Sonnet: " + (s1.found ? "found (" + esc(s1.confidence || "") + ") " + esc(s1.where || "") : "not found") + (s2 ? "<br>Second look: " + (s2.found ? "found (" + esc(s2.confidence || "") + ") " + esc(s2.where || "") : "not found") : "") +
+          "<br>" + (agree ? "Same answer" + (overlap ? ", same spot" : "") : "<b>Different answer</b>" + (overlap === false && o.found && fin.found ? " (different spot)" : "")) + " · " + ((s1.cost + (s2 ? s2.cost : 0)) * 100).toFixed(2) + " cents · " + s1.secs + " s";
+      } catch (e) { row.textContent = r.item.slice(0, 60) + ": couldn't test (" + e.message + ")"; }
+      done++; $("stNote").textContent = done + " of " + rows.length + " done · $" + spent.toFixed(3) + " spent so far";
+    };
+    const queue = rows.slice();
+    await Promise.all([0, 1, 2, 3].map(async () => { while (queue.length && spent < 0.9) await one(queue.shift()); }));
+    const agree = results.filter(x => x.agree).length;
+    $("stNote").textContent = "Done: " + results.length + " shots, Sonnet gave the same answer on " + agree + ". Total $" + spent.toFixed(3) + " (" + (results.length ? (spent / results.length * 100).toFixed(2) : 0) + " cents a shot)." + (queue.length ? " Stopped early at the $0.90 limit." : "");
+    console.log("sonnet-test-summary", JSON.stringify(results));
+  };
 }
 $("go").onclick = async () => {
   $("msg").textContent = "Signing in…";
