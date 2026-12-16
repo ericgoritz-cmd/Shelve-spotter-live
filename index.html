@@ -85,6 +85,8 @@ input[type=file] { display: none; }
 .row.out .rn::before { content: "✗ "; color: var(--stop); font-weight: 800; }
 [hidden] { display: none !important; }
 .wordcheck { color: #3ddc84; font-weight: 700; margin-top: 2px; }
+.aihint { display: inline-block; margin-top: 4px; padding: 3px 10px; border: 1px solid #ffd23f; border-radius: 999px; background: transparent; color: #ffd23f; font: 700 .9rem system-ui, sans-serif; cursor: pointer; }
+.aihint[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -128,7 +130,7 @@ input[type=file] { display: none; }
 </div>
 
 <div class="bottom">
-  <div class="status"><span class="dot" id="dot"></span><div><b id="state">Loading</b><p class="detail" id="detail">Getting the tag reader ready…</p><p class="detail wordcheck" id="wordCheck" hidden></p></div></div>
+  <div class="status"><span class="dot" id="dot"></span><div><b id="state">Loading</b><p class="detail" id="detail">Getting the tag reader ready…</p><p class="detail wordcheck" id="wordCheck" hidden></p><button class="aihint" id="aiHint" type="button" hidden>Not sure? Try Ask AI.</button></div></div>
   <div class="ctrls">
     <button class="btn tag" id="resumeBtn" type="button" hidden>Keep scanning</button>
     <button class="btn" id="pauseBtn" type="button" hidden>Pause</button>
@@ -1285,7 +1287,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-16-cam1";
+const APP_VERSION = "2026-12-16-askhint1";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -1421,8 +1423,8 @@ function askWords(snap, name, words, boxes) {
   const ocrThen = { w: words, tw: [] };
   const p = sb.functions.invoke("shelf-words", { body: { item: name, boxes: cand, v: APP_VERSION } }).then(({ data, error }) => {
     if (!running || paused || nameVal() !== name) { wordCheck(""); return; } // moved on meanwhile: drop the answer
-    if (error || !data || data.sure !== true || data.box == null) { wordCheck(error ? "" : "AI: not this one"); return; }
-    const hit = cand.find(x => x.i === data.box); if (!hit) { wordCheck("AI: not this one"); return; }
+    if (error || !data || data.sure !== true || data.box == null) { wordCheck(error ? "" : "AI: not this one"); aiHintShow(); return; }
+    const hit = cand.find(x => x.i === data.box); if (!hit) { wordCheck("AI: not this one"); aiHintShow(); return; }
     wordCheck("");
     frameOcr = ocrThen;
     // The wrong-item check then looks only at the words on the chosen package, not at its neighbours
@@ -1434,6 +1436,13 @@ function askWords(snap, name, words, boxes) {
   window.__wordAsk = p;
   return true;
 }
+
+// "Not sure? Try Ask AI.": shows while the colour match can't decide (top two picks close, or the word check
+// wasn't sure). One tap runs Ask AI on the current frame, one free read, same as the Ask AI button.
+let aiHintUntil = 0;
+function aiHintShow() { if (!running || paused || aiBusy) return; aiHintUntil = Date.now() + 4000; $("aiHint").hidden = false; }
+$("aiHint").onclick = () => { $("aiHint").hidden = true; aiHintUntil = 0; $("aiBtn").onclick(); };
+setInterval(() => { const el = $("aiHint"); if (!el.hidden && (!running || paused || aiBusy || Date.now() > aiHintUntil)) el.hidden = true; }, 250);
 
 // Between frames the reader can take a few seconds (the price tags are read one row at a time),
 // so a timer keeps asking about the newest blue boxes and words about once a second.
@@ -1484,7 +1493,7 @@ async function loop() {
       // Haiku only when the top two boxes are close (within 15 points); a clear winner needs no ask.
       const close = topTwoClose(ranked), askBoxes = ranked.map(r => r.box);
       wordLatest = close ? { snap, name, words, picks: askBoxes, at: Date.now() } : null;
-      if (close) askWords(snap, name, words, askBoxes); // answers in the background; the tag reading goes on
+      if (close) { askWords(snap, name, words, askBoxes); aiHintShow(); } // answers in the background; the tag reading goes on
       const lab = labelMatch(name, words);
       const lrn = learnedMatch(name, words);
       if (lrn && found(snap, lrn, null, true, "")) break;
