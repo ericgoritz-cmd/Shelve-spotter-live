@@ -1162,7 +1162,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-16-haiku4";
+const APP_VERSION = "2026-12-16-haiku5";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -1272,8 +1272,8 @@ function colorWord(name, words, boxes) {
 // and never while an ask is still waiting. Free: no AI read used.
 let wordAskAt = 0, wordAskKey = "", wordAskBusy = false, wordLatest = null;
 function boxWords(b, words) {
-  // The words on the package and just around it, including the shelf tag under it.
-  const w = b[2] - b[0], h = b[3] - b[1], x0 = b[0] - w * 0.5, x1 = b[2] + w * 0.5, y0 = b[1] - h * 0.6, y1 = b[3] + h * 0.9;
+  // Only the words inside the blue box: neighbouring packages and shelf tags mix up tightly packed shelves (Eric, Dec 16).
+  const x0 = b[0], x1 = b[2], y0 = b[1], y1 = b[3];
   const seen = new Set();
   return words.filter(t => { const cx = (t.x0 + t.x1) / 2, cy = (t.y0 + t.y1) / 2;
     return (t.conf == null || t.conf >= 30) && cx > x0 && cx < x1 && cy > y0 && cy < y1 && /[A-Za-z0-9]{2,}/.test(t.text); })
@@ -1373,13 +1373,11 @@ async function loop() {
       for (const b of first) {
         if (!running || paused || nameVal() !== name) break;
         tagWords = tagWords.concat(await readStrip(b, k));
-        if (wordLatest && wordLatest.snap === snap) wordLatest.words = words.concat(tagWords);
       }
       if (later.length && !(tagWords.length && (TagMatch.find(name, tagWords)[0] || {}).score >= MATCH_AT)) {
         for (const b of later) {
           if (!running || paused || nameVal() !== name) break;
           tagWords = tagWords.concat(await readStrip(b, k));
-          if (wordLatest && wordLatest.snap === snap) wordLatest.words = words.concat(tagWords);
         }
       }
       if (!running || paused || nameVal() !== name) continue;
@@ -1394,7 +1392,6 @@ async function loop() {
       if (best && best.score >= MATCH_AT) { const code = await codeNear(snap, tagWords, best.box); if (found(snap, best, res[1], true, code)) break; continue; }
       if (best && best.score >= MAYBE_AT) { hint(best); continue; }
       if (lab && lab.score >= TUNING.LABEL_LOW_AT) { hint({ ...lab, text: "label " + lab.text }); continue; }
-      if (colorPicks.length && tagWords !== words) askWords(snap, name, words.concat(tagWords), colorPicks);
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
       clearOverlay(); if (colorPicks.length) drawColor(colorPicks);
       setState("scan", colorPicks.length ? "Colors match" : "Scanning", (colorPicks.length ? "Look in the blue box. Hold steady and it checks the words too."
