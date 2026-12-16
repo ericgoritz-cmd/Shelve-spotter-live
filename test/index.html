@@ -1161,7 +1161,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-16-clues";
+const APP_VERSION = "2026-12-16-haiku";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -1265,6 +1265,37 @@ function colorWord(name, words, boxes) {
   return null;
 }
 
+// Blue boxes on screen but the words alone weren't sure: ask Claude Haiku which box is the item.
+// Only the words read inside the boxes go out (no photo), at most once a second and only when they change. Free: no AI read used.
+let wordAskAt = 0, wordAskKey = "", wordAskBusy = false;
+function boxWords(b, words) {
+  const pad = (b[2] - b[0]) * 0.2;
+  return words.filter(w => { const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
+    return (w.conf == null || w.conf >= 40) && cx >= b[0] - pad && cx <= b[2] + pad && cy >= b[1] - pad && cy <= b[3] + pad && /[A-Za-z0-9]{2,}/.test(w.text); })
+    .sort((a, c) => (Math.abs(a.y0 - c.y0) > 12 ? a.y0 - c.y0 : a.x0 - c.x0)).map(w => w.text).join(" ").slice(0, 200);
+}
+function askWords(snap, name, words, boxes) {
+  if (!sb || !sbUser || wordAskBusy || !boxes.length) return false;
+  // A box is worth asking about only if it shows at least one word of the item's name (4+ letters).
+  const toks = TagMatch.itemTokens(name).filter(t => t.length >= 4);
+  const hasTok = s => s.toUpperCase().replace(/[’']/g, "").split(/[^A-Z0-9]+/).some(T => T.length >= 4 && toks.some(t => TagMatch.tokScore(t, T) >= 0.7));
+  const cand = boxes.slice(0, 6).map((b, i) => ({ i, words: boxWords(b, words) })).filter(x => hasTok(x.words));
+  if (!cand.length) return false;
+  const key = name + "|" + cand.map(x => x.words).join("|");
+  if (key === wordAskKey || Date.now() - wordAskAt < 1000) return false;
+  wordAskKey = key; wordAskAt = Date.now(); wordAskBusy = true;
+  const ocrThen = { w: words, tw: [] };
+  const p = sb.functions.invoke("shelf-words", { body: { item: name, boxes: cand } }).then(({ data, error }) => {
+    if (error || !data || data.sure !== true || data.box == null) return;
+    const hit = cand.find(x => x.i === data.box);
+    if (!hit || !running || paused || nameVal() !== name) return; // moved on meanwhile: drop the answer
+    frameOcr = ocrThen;
+    found(snap, { score: 0.9, text: "label " + hit.words.slice(0, 80), box: boxes[hit.i], how: "haiku", color: "#3ddc84" }, null, true, "");
+  }).catch(() => {}).finally(() => { wordAskBusy = false; });
+  window.__wordAsk = p;
+  return true;
+}
+
 // ---------- Scan loop: read a frame, match, repeat ----------
 let looping = false, colorStreak = 0, lastTop = null, frameOcr = null;
 const boxIoU = (a, b) => { const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
@@ -1301,6 +1332,7 @@ async function loop() {
       // Blue box + any word of the item's name inside it ("BEANS") = found. Checked before the slow price-tag reading.
       const cw = colorWord(name, words, colorPicks);
       if (cw && found(snap, cw, null, true, "")) break;
+      if (colorPicks.length) askWords(snap, name, words, colorPicks); // answers in the background; the tag reading goes on
       const lab = labelMatch(name, words);
       const lrn = learnedMatch(name, words);
       if (lrn && found(snap, lrn, null, true, "")) break;
@@ -1419,6 +1451,7 @@ function hint(best) {
   setState("scan", "Maybe here", /^label /.test(best.text) ? `Package might be it: ${q(best.text.slice(6))}. Get closer to the name.` : `Possible tag ${q(best.text)}. Hold steady on it.`);
 }
 function found(snap, best, second, strong, code) {
+  if (paused) return false; // something else already found it (a word check can answer mid-frame)
   if (!/^barcode/.test(best.text)) {
     const why = typeClash(nameVal(), best.text.replace(/^(label|learned) /, "") + " " + wordsNear(best.box, frameOcr && frameOcr.w));
     if (why) { notSure(best, why); return false; }
@@ -1485,7 +1518,8 @@ function drawBoxes(snap, best, strong, label, pad) {
   const m = mapper(), p = pad != null ? pad : Math.max(6, (best.box[3] - best.box[1]) * 0.35);
   const [x0, y0] = m(best.box[0] - p, best.box[1] - p), [x1, y1] = m(best.box[2] + p, best.box[3] + p);
   if (strong) { g.fillStyle = "rgba(0,0,0,.45)"; g.beginPath(); g.rect(0, 0, overlay.clientWidth, overlay.clientHeight); g.rect(x1, y0, x0 - x1, y1 - y0); g.fill("evenodd"); }
-  g.strokeStyle = "#ffd23f"; g.lineWidth = strong ? 5 : 3; g.setLineDash(strong ? [] : [10, 8]); g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]);
+  const col = best.color || "#ffd23f";
+  g.strokeStyle = col; g.lineWidth = strong ? 5 : 3; g.setLineDash(strong ? [] : [10, 8]); g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]);
   if (strong) {
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, a = 26, W = overlay.clientWidth, H = overlay.clientHeight;
     // The arrow sits where there's room around the box (above, below, left or right) and points AT the box.
@@ -1495,22 +1529,22 @@ function drawBoxes(snap, best, strong, label, pad) {
       const len = a * 2.4, gap = 6;
       const tip = side === "up" ? [cx, y0 - gap] : side === "down" ? [cx, y1 + gap] : side === "left" ? [x0 - gap, cy] : [x1 + gap, cy];
       const dir = side === "up" ? [0, 1] : side === "down" ? [0, -1] : side === "left" ? [1, 0] : [-1, 0]; // from the tail toward the box
-      drawArrow(g, tip[0] - dir[0] * len, tip[1] - dir[1] * len, tip[0], tip[1], a);
+      drawArrow(g, tip[0] - dir[0] * len, tip[1] - dir[1] * len, tip[0], tip[1], a, col);
     }
-    g.font = "800 20px Archivo, Arial Narrow, sans-serif"; const t = label || "THIS TAG", tw = g.measureText(t).width + 16;
+    g.font = "800 20px Archivo, Arial Narrow, sans-serif"; const t = label || (best.color ? "THIS ONE" : "THIS TAG"), tw = g.measureText(t).width + 16;
     const below = side !== "down" && H - y1 > 34, tx = Math.min(Math.max(4, cx - tw / 2), W - tw - 4), ty = below ? Math.min(H - 4, y1 + 30) : Math.max(30, y0 - 4);
-    g.fillStyle = "#ffd23f"; g.fillRect(tx, ty - 26, tw, 26); g.fillStyle = "#2a2200"; g.fillText(t, tx + 8, ty - 7);
+    g.fillStyle = col; g.fillRect(tx, ty - 26, tw, 26); g.fillStyle = "#2a2200"; g.fillText(t, tx + 8, ty - 7);
   }
 }
 // A yellow arrow from (fx,fy) to the tip at (tx,ty), with a dark outline so it shows on any shelf.
-function drawArrow(g, fx, fy, tx, ty, a) {
+function drawArrow(g, fx, fy, tx, ty, a, col) {
   const ang = Math.atan2(ty - fy, tx - fx), head = a * 1.1, hw = a * .8, sw = a * .28;
   const L = Math.hypot(tx - fx, ty - fy), bx = tx - Math.cos(ang) * head, by = ty - Math.sin(ang) * head;
   const nx = -Math.sin(ang), ny = Math.cos(ang);
   g.beginPath();
   g.moveTo(fx + nx * sw, fy + ny * sw); g.lineTo(bx + nx * sw, by + ny * sw); g.lineTo(bx + nx * hw, by + ny * hw); g.lineTo(tx, ty);
   g.lineTo(bx - nx * hw, by - ny * hw); g.lineTo(bx - nx * sw, by - ny * sw); g.lineTo(fx - nx * sw, fy - ny * sw); g.closePath();
-  g.fillStyle = "#ffd23f"; g.fill(); g.lineWidth = 2; g.strokeStyle = "rgba(0,0,0,.6)"; g.stroke();
+  g.fillStyle = col || "#ffd23f"; g.fill(); g.lineWidth = 2; g.strokeStyle = "rgba(0,0,0,.6)"; g.stroke();
   return L;
 }
 addEventListener("resize", () => { if (frozen.style.display === "block") clearOverlay(); });
