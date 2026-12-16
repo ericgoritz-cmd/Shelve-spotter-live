@@ -971,6 +971,43 @@ $("startAskBtn").onclick = async () => {
   $("aiBtn").onclick();
 };
 document.addEventListener("visibilitychange", async () => { if (document.visibilityState === "visible" && running) { try { wake = await navigator.wakeLock?.request("screen"); } catch {} } });
+// Camera comes back by itself after switching to another app and back (Eric, Dec 16: the picture stayed frozen
+// on the last frame until he restarted the app). On return, if the picture isn't moving, open the camera again.
+// The frozen find picture (a canvas on top) and the boxes are left alone; only the live camera underneath restarts.
+let camRestarting = false, camRestartAt = 0, lastVidT = -1, lastVidAt = 0;
+const camLooksStuck = () => !track || track.readyState === "ended" || track.muted || video.paused || video.readyState < 2;
+async function restartCamera() {
+  if (!running || camRestarting || Date.now() - camRestartAt < 4000) return;
+  camRestarting = true; camRestartAt = Date.now();
+  try {
+    try { if (stream) stream.getTracks().forEach(t => t.stop()); } catch {}
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    video.srcObject = stream; await video.play();
+    track = stream.getVideoTracks()[0];
+    try { if (track.getCapabilities && track.getCapabilities().focusMode?.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
+    try { if (zoomSteps[zoomAt] > 1) await track.applyConstraints({ advanced: [{ zoom: zoomSteps[zoomAt] }] }); } catch {}
+    try { if (torchOn) await track.applyConstraints({ advanced: [{ torch: true }] }); } catch {}
+    lastVidT = -1; lastVidAt = Date.now();
+  } catch {} finally { camRestarting = false; }
+}
+async function cameraBack() {
+  if (!running) return;
+  const t0 = video.currentTime;
+  await new Promise(r => setTimeout(r, 700));
+  if (camLooksStuck() || video.currentTime === t0) restartCamera();
+}
+window.shelfieCameraResume = cameraBack; // Shelfie's app calls this when it comes back to the front
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") cameraBack(); });
+addEventListener("pageshow", () => cameraBack());
+addEventListener("focus", () => cameraBack());
+// Safety net: if the picture stops moving for 3 seconds while the page is showing, open the camera again.
+setInterval(() => {
+  if (!running || document.hidden || camRestarting) return;
+  const t = video.currentTime;
+  if (t !== lastVidT) { lastVidT = t; lastVidAt = Date.now(); if (!camLooksStuck()) return; }
+  if (camLooksStuck() || Date.now() - lastVidAt > 3000) restartCamera();
+}, 1000);
 // Zoom in from a distance: 1x, 2x, 3x (where the phone's camera allows it).
 let zoomSteps = [1], zoomAt = 0;
 $("zoomBtn").onclick = async () => {
@@ -1248,7 +1285,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-16-arrow1";
+const APP_VERSION = "2026-12-16-cam1";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
