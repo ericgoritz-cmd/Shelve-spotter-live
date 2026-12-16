@@ -1162,7 +1162,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-16-haiku2";
+const APP_VERSION = "2026-12-16-haiku3";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -1267,8 +1267,10 @@ function colorWord(name, words, boxes) {
 }
 
 // Blue boxes on screen but the words alone weren't sure: ask Claude Haiku which box is the item.
-// Only the words read inside the boxes go out (no photo), at most once a second and only when they change. Free: no AI read used.
-let wordAskAt = 0, wordAskKey = "", wordAskBusy = false;
+// Only the words read in and around the boxes go out (no photo), every box on screen in one ask.
+// It asks about once a second while the camera holds on the boxes, whether or not the words changed,
+// and never while an ask is still waiting. Free: no AI read used.
+let wordAskAt = 0, wordAskKey = "", wordAskBusy = false, wordLatest = null;
 function boxWords(b, words) {
   // The words on the package and just around it, including the shelf tag under it.
   const w = b[2] - b[0], h = b[3] - b[1], x0 = b[0] - w * 0.5, x1 = b[2] + w * 0.5, y0 = b[1] - h * 0.6, y1 = b[3] + h * 0.9;
@@ -1290,7 +1292,7 @@ function askWords(snap, name, words, boxes) {
   const cand = boxes.slice(0, 6).map((b, i) => ({ i, words: boxWords(b, words) })).filter(x => /[A-Za-z]{3,}/.test(x.words));
   if (!cand.length) return false;
   const key = name + "|" + cand.map(x => x.words).join("|");
-  if (key === wordAskKey || Date.now() - wordAskAt < 1000) return false;
+  if (Date.now() - wordAskAt < 1000) return false;
   wordAskKey = key; wordAskAt = Date.now(); wordAskBusy = true;
   wordCheck("Asking AI about the blue box…");
   const ocrThen = { w: words, tw: [] };
@@ -1305,6 +1307,15 @@ function askWords(snap, name, words, boxes) {
   window.__wordAsk = p;
   return true;
 }
+
+// Between frames the reader can take a few seconds (the price tags are read one row at a time),
+// so a timer keeps asking about the newest blue boxes and words about once a second.
+function wordTick() {
+  const L = wordLatest;
+  if (!L || !running || paused || nameVal() !== L.name || Date.now() - L.at > 4000) return;
+  askWords(L.snap, L.name, L.words, L.picks);
+}
+setInterval(wordTick, 250);
 
 // ---------- Scan loop: read a frame, match, repeat ----------
 let looping = false, colorStreak = 0, lastTop = null, frameOcr = null;
@@ -1342,6 +1353,7 @@ async function loop() {
       // Blue box + any word of the item's name inside it ("BEANS") = found. Checked before the slow price-tag reading.
       const cw = colorWord(name, words, colorPicks);
       if (cw && found(snap, cw, null, true, "")) break;
+      wordLatest = colorPicks.length ? { snap, name, words, picks: colorPicks, at: Date.now() } : null;
       if (colorPicks.length) askWords(snap, name, words, colorPicks); // answers in the background; the tag reading goes on
       const lab = labelMatch(name, words);
       const lrn = learnedMatch(name, words);
@@ -1357,11 +1369,13 @@ async function loop() {
       for (const b of first) {
         if (!running || paused || nameVal() !== name) break;
         tagWords = tagWords.concat(await readStrip(b, k));
+        if (wordLatest && wordLatest.snap === snap) wordLatest.words = words.concat(tagWords);
       }
       if (later.length && !(tagWords.length && (TagMatch.find(name, tagWords)[0] || {}).score >= MATCH_AT)) {
         for (const b of later) {
           if (!running || paused || nameVal() !== name) break;
           tagWords = tagWords.concat(await readStrip(b, k));
+          if (wordLatest && wordLatest.snap === snap) wordLatest.words = words.concat(tagWords);
         }
       }
       if (!running || paused || nameVal() !== name) continue;
