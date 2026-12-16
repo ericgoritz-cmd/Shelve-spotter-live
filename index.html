@@ -1162,7 +1162,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-16-haiku3";
+const APP_VERSION = "2026-12-16-haiku4";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -1296,13 +1296,17 @@ function askWords(snap, name, words, boxes) {
   wordAskKey = key; wordAskAt = Date.now(); wordAskBusy = true;
   wordCheck("Asking AI about the blue box…");
   const ocrThen = { w: words, tw: [] };
-  const p = sb.functions.invoke("shelf-words", { body: { item: name, boxes: cand } }).then(({ data, error }) => {
+  const p = sb.functions.invoke("shelf-words", { body: { item: name, boxes: cand, v: APP_VERSION } }).then(({ data, error }) => {
     if (!running || paused || nameVal() !== name) { wordCheck(""); return; } // moved on meanwhile: drop the answer
     if (error || !data || data.sure !== true || data.box == null) { wordCheck(error ? "" : "AI: not this one"); return; }
     const hit = cand.find(x => x.i === data.box); if (!hit) { wordCheck("AI: not this one"); return; }
     wordCheck("");
     frameOcr = ocrThen;
-    found(snap, { score: 0.9, text: "label " + hit.words.slice(0, 80), box: boxes[hit.i], how: "haiku", color: "#3ddc84" }, null, true, "");
+    // The wrong-item check then looks only at the words on the chosen package, not at its neighbours
+    // (a can of diced tomatoes beside the arrabbiata is not a reason to doubt it).
+    const b = boxes[hit.i], inside = words.filter(t => { const cx = (t.x0 + t.x1) / 2, cy = (t.y0 + t.y1) / 2;
+      return (t.conf == null || t.conf >= 30) && cx > b[0] && cx < b[2] && cy > b[1] && cy < b[3]; }).map(t => t.text).join(" ");
+    found(snap, { score: 0.9, text: "label " + (inside || hit.words).slice(0, 80), box: b, how: "haiku", color: "#3ddc84" }, null, true, "");
   }).catch(() => wordCheck("")).finally(() => { wordAskBusy = false; });
   window.__wordAsk = p;
   return true;
@@ -1312,7 +1316,7 @@ function askWords(snap, name, words, boxes) {
 // so a timer keeps asking about the newest blue boxes and words about once a second.
 function wordTick() {
   const L = wordLatest;
-  if (!L || !running || paused || nameVal() !== L.name || Date.now() - L.at > 4000) return;
+  if (!L || !running || paused || nameVal() !== L.name || Date.now() - L.at > 12000) return;
   askWords(L.snap, L.name, L.words, L.picks);
 }
 setInterval(wordTick, 250);
@@ -1478,7 +1482,7 @@ function hint(best) {
 function found(snap, best, second, strong, code) {
   if (paused) return false; // something else already found it (a word check can answer mid-frame)
   if (!/^barcode/.test(best.text)) {
-    const why = typeClash(nameVal(), best.text.replace(/^(label|learned) /, "") + " " + wordsNear(best.box, frameOcr && frameOcr.w));
+    const why = typeClash(nameVal(), best.text.replace(/^(label|learned) /, "") + (best.how === "haiku" ? "" : " " + wordsNear(best.box, frameOcr && frameOcr.w)));
     if (why) { notSure(best, why); return false; }
   }
   paused = true; buzz([150, 80, 150]);
