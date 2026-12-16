@@ -764,7 +764,7 @@ function foundNow() {
   }
   if (paused) { paused = false; $("pauseBtn").textContent = "Pause"; } // a shopper's tap counts even while paused
   frameOcr = top && L.words ? { w: L.words, tw: [] } : null;
-  const done = found(snap, { score: top ? top.pct / 100 : null, text: "button" + (top && top.text ? " " + top.text : ""), box: top ? top.box : null, how: "button", color: "#3ddc84" }, null, true, "");
+  const done = found(snap, { score: top ? top.pct / 100 : null, text: "button" + (top && top.text ? " " + top.text : ""), box: top ? top.box : null, how: "button" }, null, true, "");
   if (done) { flashTick(); stopNext(); setTimeout(() => { if ($("resumeBtn").textContent === "Next item") $("resumeBtn").click(); }, 900); }
 }
 $("saveBtn").onclick = foundNow;
@@ -1248,7 +1248,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-16-found1";
+const APP_VERSION = "2026-12-16-arrow1";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -1528,7 +1528,7 @@ function colorLook(src) {
 }
 // Each spot gets a percent from its colours (overall and the layout top to bottom) and any words read inside the box.
 // The top three show: green the most likely, yellow second, grey third, by rank even when the top percent is low (Eric, Dec 16).
-const RANK_COLORS = ["#3ddc84", "#ffd23f", "#a7b0ad"];
+const RANK_COLORS = ["#ffe14d", "#c9d1ce", "#8a9490"]; // best guess bright yellow; the others quiet grey
 let lastRanked = null;
 function insideWords(b, words) {
   return (words || []).filter(t => { const cx = (t.x0 + t.x1) / 2, cy = (t.y0 + t.y1) / 2;
@@ -1555,7 +1555,18 @@ function drawColor(ranked) {
   ranked.slice().reverse().forEach(r => { // the most likely one drawn last, on top
     const n = ranked.indexOf(r), col = RANK_COLORS[n] || RANK_COLORS[2], b = r.box;
     const [x0, y0] = m(b[0], b[1]), [x1, y1] = m(b[2], b[3]);
-    g.strokeStyle = col; g.lineWidth = n ? 3 : 4; g.setLineDash(n ? [6, 6] : []); g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    if (!n) { // the best guess: thick yellow dashes over a dark line, so it shows on any shelf
+      g.setLineDash([]); g.strokeStyle = "rgba(0,0,0,.7)"; g.lineWidth = 9; g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+      g.setLineDash([14, 8]); g.strokeStyle = col; g.lineWidth = 6; g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]);
+      const side = arrowInto(g, x0, y0, x1, y1, 22, col);
+      g.font = "800 17px Archivo, Arial Narrow, sans-serif";
+      const t = "SHELFIE THINKS HERE \u00b7 " + r.pct + "%", W = overlay.clientWidth, H = overlay.clientHeight, tw = g.measureText(t).width + 14;
+      const below = side !== "down" && H - y1 > 30, tx = Math.min(Math.max(4, (x0 + x1) / 2 - tw / 2), W - tw - 4), ty = below ? Math.min(H - 4, y1 + 30) : Math.max(28, y0 - 6);
+      g.fillStyle = "rgba(0,0,0,.7)"; g.fillRect(tx - 2, ty - 26, tw + 4, 28); g.fillStyle = col; g.fillRect(tx, ty - 24, tw, 24);
+      g.fillStyle = "#0d1210"; g.fillText(t, tx + 7, ty - 4); g.font = "700 15px system-ui, sans-serif";
+      return;
+    }
+    g.strokeStyle = col; g.lineWidth = 2; g.setLineDash([6, 6]); g.strokeRect(x0, y0, x1 - x0, y1 - y0);
     const label = r.pct + "%", tw = g.measureText(label).width + 10, ly = y0 > 22 ? y0 - 2 : y1 + 22;
     g.setLineDash([]); g.fillStyle = col; g.fillRect(x0 - 2, ly - 20, tw, 20);
     g.fillStyle = "#0d1210"; g.fillText(label, x0 + 3, ly - 2);
@@ -1579,7 +1590,7 @@ function tapPick(ev) {
     return x > b[0] - px && x < b[2] + px && y > b[1] - py && y < b[3] + py; });
   if (!hit) return false;
   frameOcr = { w: L.words || [], tw: [] };
-  return found(L.snap, { score: hit.pct / 100, text: "tap " + (hit.pct + "% " + (hit.text || "")).trim().slice(0, 80), box: hit.box, how: "tap", color: "#3ddc84" }, null, true, "");
+  return found(L.snap, { score: hit.pct / 100, text: "tap " + (hit.pct + "% " + (hit.text || "")).trim().slice(0, 80), box: hit.box, how: "tap" }, null, true, "");
 }
 // Wrong-item check: what kind of product the words by the box say, against what the order asks for.
 // "Progresso Lentil Soup" is not the Progresso chili next to it, even when the brand and colours match.
@@ -1691,18 +1702,23 @@ function drawBoxes(snap, best, strong, label, pad) {
   if (strong) {
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, a = 26, W = overlay.clientWidth, H = overlay.clientHeight;
     // The arrow sits where there's room around the box (above, below, left or right) and points AT the box.
-    const room = [["up", y0], ["down", H - y1], ["left", x0], ["right", W - x1]].sort((p, q) => q[1] - p[1]);
-    const side = (room.find(r => r[1] > a * 3.2) || [null])[0];
-    if (side) {
-      const len = a * 2.4, gap = 6;
-      const tip = side === "up" ? [cx, y0 - gap] : side === "down" ? [cx, y1 + gap] : side === "left" ? [x0 - gap, cy] : [x1 + gap, cy];
-      const dir = side === "up" ? [0, 1] : side === "down" ? [0, -1] : side === "left" ? [1, 0] : [-1, 0]; // from the tail toward the box
-      drawArrow(g, tip[0] - dir[0] * len, tip[1] - dir[1] * len, tip[0], tip[1], a, col);
-    }
-    g.font = "800 20px Archivo, Arial Narrow, sans-serif"; const t = label || (best.color ? "THIS ONE" : "THIS TAG"), tw = g.measureText(t).width + 16;
+    const side = arrowInto(g, x0, y0, x1, y1, a, col);
+    g.font = "800 20px Archivo, Arial Narrow, sans-serif"; const t = label || (best.color || /^(tap|button|color|haiku)$/.test(best.how || "") ? "THIS ONE" : "THIS TAG"), tw = g.measureText(t).width + 16;
     const below = side !== "down" && H - y1 > 34, tx = Math.min(Math.max(4, cx - tw / 2), W - tw - 4), ty = below ? Math.min(H - 4, y1 + 30) : Math.max(30, y0 - 4);
     g.fillStyle = col; g.fillRect(tx, ty - 26, tw, 26); g.fillStyle = "#2a2200"; g.fillText(t, tx + 8, ty - 7);
   }
+}
+// A big arrow from outside the box, on the side with the most room, its tip just inside the box edge: it always points IN.
+function arrowInto(g, x0, y0, x1, y1, a, col) {
+  const W = overlay.clientWidth, H = overlay.clientHeight, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const room = [["up", y0], ["down", H - y1], ["left", x0], ["right", W - x1]].sort((p, q) => q[1] - p[1]);
+  const side = (room.find(r => r[1] > a * 3.2) || [null])[0];
+  if (!side) return null;
+  const len = a * 2.6, gap = -4; // negative gap: the tip crosses the box line
+  const tip = side === "up" ? [cx, y0 - gap] : side === "down" ? [cx, y1 + gap] : side === "left" ? [x0 - gap, cy] : [x1 + gap, cy];
+  const dir = side === "up" ? [0, 1] : side === "down" ? [0, -1] : side === "left" ? [1, 0] : [-1, 0]; // from the tail toward the box
+  drawArrow(g, tip[0] - dir[0] * len, tip[1] - dir[1] * len, tip[0], tip[1], a, col);
+  return side;
 }
 // A yellow arrow from (fx,fy) to the tip at (tx,ty), with a dark outline so it shows on any shelf.
 function drawArrow(g, fx, fy, tx, ty, a, col) {
