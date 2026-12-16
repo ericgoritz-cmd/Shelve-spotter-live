@@ -17,6 +17,9 @@ html, body { margin: 0; height: 100%; background: #0d1210; color: #fff; font: 16
 video, #overlay, #frozen { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 #frozen { display: none; object-fit: contain; background: #0d1210; }
 #cam { cursor: zoom-in; }
+.zone { position: absolute; left: 3%; right: 3%; border: 3px dashed rgba(255, 210, 63, .85); border-radius: 12px; pointer-events: none; }
+.zone.low { top: 58%; bottom: 14%; } .zone.mid { top: 32%; bottom: 40%; }
+.zone span { position: absolute; left: 8px; top: -14px; background: #ffd23f; color: #2a2200; font: 800 13px/1 Archivo, Arial Narrow, sans-serif; padding: 5px 8px; border-radius: 6px; text-transform: uppercase; }
 .top { position: fixed; top: 0; left: 0; right: 0; padding: max(10px, env(safe-area-inset-top)) 12px 10px; display: grid; gap: 8px;
   background: linear-gradient(#000c, #0000); }
 .card { background: var(--paper); color: var(--ink); border-radius: 12px; padding: 10px; display: grid; gap: 8px; box-shadow: 0 4px 18px #0006; }
@@ -85,6 +88,7 @@ input[type=file] { display: none; }
   <video id="video" playsinline muted autoplay></video>
   <canvas id="frozen"></canvas>
   <canvas id="overlay"></canvas>
+  <div id="zoneBand" class="zone" hidden><span>Look here first</span></div>
 </div>
 
 <div class="top">
@@ -269,6 +273,62 @@ input[type=file] { display: none; }
   window.zoomClose = function () {
     if (!shown()) return;
     if (history.state && history.state.zoomView) history.back(); else hide();
+  };
+})();
+</script>
+<script>
+// ---------- Short clues for items with no saved spot ----------
+// A few words to glance at, never an aisle number or a direction: "Near onions", "Spices, A to Z",
+// "Multipacks, bottom shelf". Once a real spot is found and saved, that spot shows instead.
+// zone says where on the shelf to look first ("low", "mid" or ""), so Find it can start there.
+// The same code runs in Shelf Spotter (Find it); keep the two copies the same.
+(function () {
+  const NEAR = [
+    [/\bpotato(es)?\b(?!.*\b(chips?|salad|flakes|buds|tots)\b)/, "Near onions"],
+    [/\bonions?\b(?!.*\b(powder|rings?|soup|dip|flakes|minced)\b)/, "Near potatoes"],
+    [/\bgarlic\b(?!.*\b(powder|salt|bread|minced|granulated)\b)/, "Near onions"],
+    [/\bsalsa\b(?!.*fresca)/, "Near chips"],
+    [/\btortilla chips\b/, "Near salsa"],
+    [/\b(syrup)\b(?!.*\b(cough|chocolate|simple|corn)\b)/, "Near pancake mix"],
+    [/\b(pancake|waffle) mix\b/, "Near syrup"],
+    [/\btaco shells?\b/, "Near taco seasoning"],
+    [/\btaco seasoning\b/, "Near taco shells"],
+    [/\bpeanut butter\b(?!.*\b(cups?|crackers|cookies)\b)/, "Near jelly"],
+    [/\b(jelly|jam|preserves)\b/, "Near peanut butter"],
+    [/\bcroutons\b/, "Near salad dressing"],
+    [/\b(pasta|spaghetti|marinara) sauce\b|\bragu\b|\bprego\b/, "Near pasta"],
+    [/\b(spaghetti|penne|rotini|macaroni|linguine|fettuccine|elbows|lasagna)\b(?!.*\b(sauce|cheese|dinner)\b)/, "Near pasta sauce"],
+  ];
+  const SPICE = /\b(cumin|paprika|oregano|cinnamon|nutmeg|turmeric|thyme|basil|rosemary|sage|ginger|cloves|allspice|cayenne|chili powder|garlic powder|onion powder|bay leaves|red pepper flakes|black pepper|peppercorns|italian seasoning|coriander|cardamom|dill weed|parsley flakes|curry powder|celery seed|mustard powder|marjoram|tarragon)\b/;
+  const SPICE_FORM = /\b(ground|powder|flakes|leaves|seed|seeds|dried|whole|rubbed|crushed)\b|mccormick|spice islands|badia|\b[0-4](\.\d+)?\s?oz\b/;
+  const STORE_BRAND = /signature select|signature cafe|o organics|open nature|lucerne|simple truth|private selection|\bkroger\b|great value|good & gather|kirkland|365 by whole foods|market pantry|food club|hill country fare|h-e-b|essential everyday|western family|clover valley|up & up|\bequate\b|\bcvs health\b|\bwalgreens\b|\bsmart way\b/;
+  const CANNED = /\b(cans?|canned|beans|soup|tomatoes|tomato sauce|corn|green beans|peas|tuna|chicken breast|broth|stock|chili|vegetables|fruit cocktail|peaches|pears|pineapple)\b/;
+  const KIDS = /fruit snacks|lunchables|go-?gurt|capri sun|juice box|gummies|lucky charms|froot loops|cocoa puffs|cap'?n crunch|trix|kool-?aid|teddy grahams|animal crackers|uncrustables/;
+  const NAME_BRAND = /campbell'?s|progresso|kraft|heinz|general mills|kellogg'?s|cheerios|\bpost\b|doritos|lay'?s|tostitos|coca-?cola|pepsi|tide|bush'?s|hormel|del monte|hunt'?s|barilla|nabisco|oreo|ritz|quaker|nestle|hershey'?s|jif|skippy|smucker'?s|folgers|maxwell house|starbucks|french'?s|hellmann'?s|best foods|kikkoman|old el paso|ortega|knorr|lipton|swanson|green giant|libby'?s|dole/;
+  const COLD = /cheese|cheddar|mozzarella|yogurt|yoghurt|\bmilk\b|creamer|butter\b|\beggs?\b|frozen|ice cream|lunchmeat|hot dogs?|bacon|sour cream|cottage|hummus|half and half|half & half|orange juice|kombucha/;
+
+  function bigSize(u) {
+    const num = (re) => { const m = u.match(re); return m ? parseFloat(m[1]) : 0; };
+    const litres = Math.max(num(/(\d+(?:\.\d+)?)\s?(?:l|lt|ltr|liters?|litres?)\b/), num(/(\d+(?:\.\d+)?)\s?ml\b/) / 1000);
+    const pack = num(/(\d+)\s?-?\s?(?:pk|packs?)\b/) || num(/\b(?:pack|pk)\s?(?:of\s?)?(\d+)\b/), count = num(/(\d+)\s?-?\s?(?:ct|count|cnt)\b/);
+    const lbs = num(/(\d+(?:\.\d+)?)\s?(?:lbs?|pounds?)\b/);
+    if (/multi-?pack|variety pack|value pack|\bcase\b/.test(u) || pack >= 6) return "Multipacks, bottom shelf";
+    if (/\bgallon|\bgal\b|family size|party size|\bbulk\b/.test(u) || litres >= 1.5 || lbs >= 5 || count >= 24) return "Big size, bottom shelf";
+    return "";
+  }
+
+  window.shortClue = function shortClue(name) {
+    const u = " " + String(name || "").toLowerCase().replace(/[’]/g, "'").replace(/,/g, " ") + " ";
+    if (!u.trim()) return { text: "", zone: "" };
+    for (const [re, text] of NEAR) if (re.test(u)) return { text, zone: "" };
+    if (SPICE.test(u) && SPICE_FORM.test(u) && !/\bfresh\b/.test(u)) return { text: "Spices, A to Z", zone: "" };
+    if (KIDS.test(u)) return { text: "Kids' item, low shelf", zone: "low" };
+    const big = bigSize(u);
+    if (big) return { text: big, zone: "low" };
+    if (STORE_BRAND.test(u)) return CANNED.test(u) ? { text: "Bottom shelf, store brand", zone: "low" } : { text: "Store brand, lower shelf", zone: "low" };
+    if (COLD.test(u)) return { text: "Cooler: open the door", zone: "" };
+    if (NAME_BRAND.test(u)) return { text: "Name brand, eye level", zone: "mid" };
+    return { text: "", zone: "" };
   };
 })();
 </script>
@@ -773,6 +833,16 @@ function teamHint(n) {
 // ---------- Hint box ----------
 // Rebuilt whenever the item, store, screenshot details or map change.
 let lastHintFor = null;
+// Short clue for an item with no saved spot ("Near onions", "Bottom shelf, store brand"), and where on the shelf to look first.
+const clueNow = nm => typeof shortClue === "function" ? shortClue(nm) : { text: "", zone: "" };
+let zoneNow = "", zoneSince = 0, zoneFor = "";
+function clueZone(z) {
+  if (z !== zoneNow || nameVal() !== zoneFor || !running || paused) { zoneNow = z; zoneFor = nameVal(); zoneSince = Date.now(); }
+  // Shown while you start looking; after 15 s it goes away, so you sweep the rest of the shelf too.
+  const on = !!z && running && !paused && Date.now() - zoneSince < 15000;
+  const el = $("zoneBand"); el.className = on ? "zone " + z : "zone"; el.hidden = !on;
+}
+setInterval(() => { if (zoneNow) clueZone(zoneNow); }, 1000);
 setInterval(() => { fetchTeam(storeKey()); if (nameVal()) fetchLearned(nameVal()); const tc = teamCache[storeKey()];
   const n = nameVal() + "|" + shotPrice + shotSpirits + shotCold + JSON.stringify(shotLoc) + storeKey() + loadMap().length + (tc ? tc.at : 0) + !!sbUser; if (n === lastHintFor) return; lastHintFor = n;
   const nm = nameVal(), learned = nm ? learnedHint(nm) : "", team = nm ? teamHint(nm) : "";
@@ -782,7 +852,8 @@ setInterval(() => { fetchTeam(storeKey()); if (nameVal()) fetchLearned(nameVal()
   const mine = learned.startsWith("You found") ? learned : "";
   const h = !nm ? "" : exact ? [shelfHint(nm).split("\n")[0], mine, ...team.split("\n"), cold].filter(Boolean).slice(0, 3).join("\n")
     : (mine || team) ? [mine, ...team.split("\n"), cold].filter(Boolean).slice(0, 3).join("\n")
-    : [learned, chainHint(nm), ...shelfHint(nm).split("\n")].filter(Boolean).slice(0, 3).join("\n");
+    : [learned, clueNow(nm).text ? "Clue: " + clueNow(nm).text : chainHint(nm)].filter(Boolean).slice(0, 2).join("\n");
+  clueZone(!exact && !mine && !team ? clueNow(nm).zone : "");
   $("hint").hidden = !h; $("hint").textContent = h; }, 400);
 try { $("itemName").value = cleanName(localStorage.getItem("ss-item") || ""); } catch {}
 $("itemName").addEventListener("input", () => { try { localStorage.setItem("ss-item", nameVal()); } catch {} });
@@ -976,9 +1047,10 @@ $("aiBtn").onclick = async () => {
       const k2 = Math.min((strip - 8) / pi.naturalWidth, (c.height * 0.6) / pi.naturalHeight), pw = pi.naturalWidth * k2, ph = pi.naturalHeight * k2;
       sg.drawImage(pi, (strip - pw) / 2, (c.height - ph) / 2, pw, ph); sg.drawImage(c, strip, 0);
     }
-    const ask = hasPic
+    const zc = clueNow(name).zone, look = zc === "low" ? " Check bottom shelves first." : zc === "mid" ? " Check eye level first." : "";
+    const ask = (hasPic
       ? name.slice(0, 60) + ". White strip at left = the product. Find it in the shelf photo. Found if any part shows. Add \"box\":[l,t,r,b] in % of whole image."
-      : name.slice(0, 80) + ". May be half hidden; check back rows. Found if any part shows. Add \"box\":[left,top,right,bottom] in % of photo.";
+      : name.slice(0, 80) + ". May be half hidden; check back rows. Found if any part shows. Add \"box\":[left,top,right,bottom] in % of photo.") + look;
     const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: ask, image: send.toDataURL("image/jpeg", 0.8) } });
     let err = data && data.error;
     if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
@@ -1089,7 +1161,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-15-zoom";
+const APP_VERSION = "2026-12-16-clues";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -1236,9 +1308,19 @@ async function loop() {
       // Then the shelf-tag rows, enlarged so the small print is readable.
       const bands = TagMatch.tagBands(words, grab.width, grab.height);
       let tagWords = [];
-      for (const b of bands) {
+      // Start where the clue says (the bottom of the shelf for a multipack or a store brand); if the item is there,
+      // the other rows aren't read at all. If not, widen out to the whole shelf.
+      const zc = clueNow(name).zone, inZone = b => { const y = (b.y0 + b.y1) / 2 / grab.height; return zc === "low" ? y > 0.5 : zc === "mid" ? y > 0.25 && y < 0.7 : true; };
+      const first = zc ? bands.filter(inZone) : bands, later = zc ? bands.filter(b => !inZone(b)) : [];
+      for (const b of first) {
         if (!running || paused || nameVal() !== name) break;
         tagWords = tagWords.concat(await readStrip(b, k));
+      }
+      if (later.length && !(tagWords.length && (TagMatch.find(name, tagWords)[0] || {}).score >= MATCH_AT)) {
+        for (const b of later) {
+          if (!running || paused || nameVal() !== name) break;
+          tagWords = tagWords.concat(await readStrip(b, k));
+        }
       }
       if (!running || paused || nameVal() !== name) continue;
       if (!tagWords.length) tagWords = words; // no price row found: use the whole frame
@@ -1405,12 +1487,31 @@ function drawBoxes(snap, best, strong, label, pad) {
   if (strong) { g.fillStyle = "rgba(0,0,0,.45)"; g.beginPath(); g.rect(0, 0, overlay.clientWidth, overlay.clientHeight); g.rect(x1, y0, x0 - x1, y1 - y0); g.fill("evenodd"); }
   g.strokeStyle = "#ffd23f"; g.lineWidth = strong ? 5 : 3; g.setLineDash(strong ? [] : [10, 8]); g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]);
   if (strong) {
-    const cx = (x0 + x1) / 2, a = 26;
-    if (y0 > a * 3) { g.fillStyle = "#ffd23f"; g.beginPath(); g.moveTo(cx, y0 - a * 2.4); g.lineTo(cx - a * .8, y0 - a * 1.3); g.lineTo(cx + a * .8, y0 - a * 1.3); g.closePath(); g.fill(); g.fillRect(cx - a * .28, y0 - a * 1.35, a * .56, a * 1.1); }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, a = 26, W = overlay.clientWidth, H = overlay.clientHeight;
+    // The arrow sits where there's room around the box (above, below, left or right) and points AT the box.
+    const room = [["up", y0], ["down", H - y1], ["left", x0], ["right", W - x1]].sort((p, q) => q[1] - p[1]);
+    const side = (room.find(r => r[1] > a * 3.2) || [null])[0];
+    if (side) {
+      const len = a * 2.4, gap = 6;
+      const tip = side === "up" ? [cx, y0 - gap] : side === "down" ? [cx, y1 + gap] : side === "left" ? [x0 - gap, cy] : [x1 + gap, cy];
+      const dir = side === "up" ? [0, 1] : side === "down" ? [0, -1] : side === "left" ? [1, 0] : [-1, 0]; // from the tail toward the box
+      drawArrow(g, tip[0] - dir[0] * len, tip[1] - dir[1] * len, tip[0], tip[1], a);
+    }
     g.font = "800 20px Archivo, Arial Narrow, sans-serif"; const t = label || "THIS TAG", tw = g.measureText(t).width + 16;
-    const tx = Math.min(Math.max(4, cx - tw / 2), overlay.clientWidth - tw - 4), ty = Math.min(overlay.clientHeight - 4, y1 + 30);
+    const below = side !== "down" && H - y1 > 34, tx = Math.min(Math.max(4, cx - tw / 2), W - tw - 4), ty = below ? Math.min(H - 4, y1 + 30) : Math.max(30, y0 - 4);
     g.fillStyle = "#ffd23f"; g.fillRect(tx, ty - 26, tw, 26); g.fillStyle = "#2a2200"; g.fillText(t, tx + 8, ty - 7);
   }
+}
+// A yellow arrow from (fx,fy) to the tip at (tx,ty), with a dark outline so it shows on any shelf.
+function drawArrow(g, fx, fy, tx, ty, a) {
+  const ang = Math.atan2(ty - fy, tx - fx), head = a * 1.1, hw = a * .8, sw = a * .28;
+  const L = Math.hypot(tx - fx, ty - fy), bx = tx - Math.cos(ang) * head, by = ty - Math.sin(ang) * head;
+  const nx = -Math.sin(ang), ny = Math.cos(ang);
+  g.beginPath();
+  g.moveTo(fx + nx * sw, fy + ny * sw); g.lineTo(bx + nx * sw, by + ny * sw); g.lineTo(bx + nx * hw, by + ny * hw); g.lineTo(tx, ty);
+  g.lineTo(bx - nx * hw, by - ny * hw); g.lineTo(bx - nx * sw, by - ny * sw); g.lineTo(fx - nx * sw, fy - ny * sw); g.closePath();
+  g.fillStyle = "#ffd23f"; g.fill(); g.lineWidth = 2; g.strokeStyle = "rgba(0,0,0,.6)"; g.stroke();
+  return L;
 }
 addEventListener("resize", () => { if (frozen.style.display === "block") clearOverlay(); });
 // Tap the still photo (a find, or an Ask AI shot) to see it full screen, with the yellow box, and pinch to zoom.
