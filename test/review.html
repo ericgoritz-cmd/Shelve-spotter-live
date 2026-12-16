@@ -68,7 +68,7 @@ const sb = window.supabase.createClient(CONFIG.supabaseUrl, CONFIG.supabaseKey, 
 const $ = id => document.getElementById(id);
 const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const HOW = { tag: "shelf tag", label: "package words", color: "colours + a word", barcode: "barcode", learned: "learned words", ai: "Ask AI",
-  haiku: "AI word check", tap: "shopper tapped the box" };
+  haiku: "AI word check", tap: "shopper tapped the box", button: "shopper tapped Found it" };
 let queue = "finds";
 // Same item words as Find it (index.html, TagMatch.itemTokens), so a fix teaches the same brand and item key the phones look up.
 const STOP = new Set(["THE","AND","OF","WITH","FOR","IN","A","AN","BY","OR","TO","SOUP","CAN","PACK","EACH","OZ","LB","LBS","CT","FL","G","ML","PK","COUNT","OUNCE","OUNCES","PROOF","BOTTLE","BOTTLES","JAR","BOX","BAG","CANS","SIZE","VALUE","NEW","UNIT","PRICE","PER","YOU","PAY","SAVE","RETAIL","REG","SALE","EACH","LIMIT","KROGER","FRYS","CARD","PRICES","DIGITAL","COUPON","FINAL","BUY","GET","FREE","WHEN","ITEM","ITEMS","OFF","ORGANIC","ORG","BEAUTY","GROCERY","DAIRY","FROZEN","PRODUCE","DELI","MEAT","BAKERY","PHARMACY","HBC","GM","HOUSEHOLD","CLEANING","PAPER","BABY","PET","LIQUOR","WINE","BEER","NATURAL","FOODS","SNACKS","BEVERAGE","BEVERAGES","FO","NBEST","CS","GLUTEN","HEALTHY","SAVINGS","VALID","THRU"]);
@@ -126,7 +126,7 @@ async function load() {
   const got = await Promise.all(qs.map(q => sb.rpc("review_queue", { p_review: q, p_limit: 100 })));
   const bad = got.find(g => g.error); if (bad) { $("status").textContent = "Couldn't load: " + bad.error.message; return; }
   let data = got.flatMap(g => g.data || []).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-  if (queue === "finds") data = data.filter(r => r.found !== false && r.photo_path && r.box && r.frame_w);
+  if (queue === "finds") data = data.filter(r => r.found !== false && r.photo_path && r.frame_w && (r.box || r.method === "button")); // a Found it tap may have no box yet
   $("status").textContent = data.length ? "Drag the green box onto the right item, then Save the fix. Or mark it Wrong item." : queue === "finds" ? "Nothing waiting. Nice." : "Nothing here yet.";
   for (const r of data) $("list").appendChild(await card(r));
 }
@@ -145,14 +145,16 @@ async function card(r) {
       <br>${esc(r.store || "No store")} · ${new Date(r.created_at).toLocaleString()}${r.verdict ? " · shopper said <b>" + esc(r.verdict) + "</b>" : ""}</p>
     <label>Correct item name (change it if the order name was wrong)</label>
     <input type="text" class="fixname">
-    <div class="row"><button class="btn no wrongb" type="button">Wrong item</button><button class="btn rightb" type="button">Box is right</button><button class="btn ok savefix" type="button">Save the fix</button></div>
+    <div class="row"><button class="btn no wrongb" type="button">Wrong item</button><button class="btn rightb" type="button"${r.box ? "" : " hidden"}>Box is right</button><button class="btn ok savefix" type="button">Save the fix</button></div>
     <p class="note out"></p>`;
   el.querySelector(".item").textContent = r.item;
   el.querySelector(".fixname").value = r.fixed_item || r.item;
   const ph = el.querySelector(".ph"), img = ph.querySelector("img"), out = el.querySelector(".out");
   // Green box = your answer. It starts on the phone's box (red dashes) and you drag it onto the right item.
-  let fixedBox = (r.fixed_box || r.box || []).slice(), moved = !!r.fixed_box;
-  const W = r.frame_w, H = r.frame_h, cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const W = r.frame_w, H = r.frame_h;
+  // A Found it tap with no box: the green box starts in the middle of the photo for you to put on the item.
+  let fixedBox = (r.fixed_box || r.box || (W ? [W * .35, H * .35, W * .65, H * .65].map(Math.round) : [])).slice(), moved = !!r.fixed_box;
+  const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const place = (d, b) => Object.assign(d.style, { left: b[0] / W * 100 + "%", top: b[1] / H * 100 + "%", width: (b[2] - b[0]) / W * 100 + "%", height: (b[3] - b[1]) / H * 100 + "%" });
   let fixEl = null;
   const draw = () => { ph.querySelectorAll(".bx").forEach(x => x.remove()); if (!W) return;

@@ -40,6 +40,9 @@ input[type=file] { display: none; }
 .status b { font: 800 1.15rem var(--display); font-stretch: 85%; letter-spacing: .02em; text-transform: uppercase; }
 .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--warn); flex: none; }
 .dot.go { background: #5fd39a; } .dot.stop { background: #ff8a80; } .dot.warn { background: #ffd23f; }
+#tick { position: fixed; left: 50%; top: 42%; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; background: #3ddc84; color: #0d1210;
+  font: 900 76px/120px system-ui, sans-serif; text-align: center; pointer-events: none; opacity: 0; transform: scale(.6); transition: opacity .15s, transform .15s; z-index: 30; }
+#tick.on { opacity: 1; transform: scale(1); }
 @media (prefers-reduced-motion: no-preference) { .dot.scan { animation: pulse 1s infinite; } @keyframes pulse { 50% { opacity: .3; } } }
 .detail { font-size: .95rem; color: #d9e2de; margin: 0; }
 .detail q { color: var(--tag); font-weight: 700; }
@@ -130,7 +133,7 @@ input[type=file] { display: none; }
     <button class="btn tag" id="resumeBtn" type="button" hidden>Keep scanning</button>
     <button class="btn" id="pauseBtn" type="button" hidden>Pause</button>
     <button class="btn tag" id="aiBtn" type="button" hidden>Ask AI where it is</button>
-    <button class="btn" id="saveBtn" type="button">Save spot</button>
+    <button class="btn tag" id="saveBtn" type="button">Found it</button>
     <button class="btn wrong" id="undoBtn" type="button" hidden>Wrong item</button>
   </div>
   <div class="ctrls" id="levelRow" hidden>
@@ -140,6 +143,7 @@ input[type=file] { display: none; }
   </div>
 </div>
 
+<div id="tick" aria-hidden="true">✓</div>
 <div class="sheet" id="sheet" role="dialog" aria-label="Save where you found it" hidden>
   <h2>Where was it?</h2>
   <p class="note" id="sheetFor"></p>
@@ -738,7 +742,38 @@ function chips(id, list) {
 }
 const picked = id => ([...$(id).children].find(c => c.getAttribute("aria-pressed") === "true") || {}).textContent || "";
 function updateCount() { const n = loadMap().length; $("mapCount").textContent = n ? n + " spot" + (n === 1 ? "" : "s") + " saved on this phone." : "Nothing saved yet."; }
-$("saveBtn").onclick = () => {
+// Found it: one tap saves what's already known (store, photo, box, aisle from the order screenshot) and loads the next item.
+// No questions. Anything missing waits on the review screen instead of slowing the shopper down.
+function flashTick() { const t = $("tick"); t.classList.add("on"); clearTimeout(flashTick.t); flashTick.t = setTimeout(() => t.classList.remove("on"), 700); }
+function foundNow() {
+  if (!nameVal()) { setState("", "Add the item", "Add the order screenshot or type the item first."); return; }
+  // Already found (by the scanner or a tap): just move on.
+  if (lastFind && frozen.style.display === "block") { flashTick(); stopNext(); setTimeout(() => $("resumeBtn").click(), 500); return; }
+  let snap = null;
+  if (video.videoWidth) {
+    const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 1600 / Math.max(vw, vh));
+    snap = document.createElement("canvas"); snap.width = Math.round(vw * k); snap.height = Math.round(vh * k);
+    snap.getContext("2d").drawImage(video, 0, 0, snap.width, snap.height);
+  }
+  // The box: the top-ranked colour box from the last couple of seconds, if it was for this item and this frame size.
+  const L = lastRanked, top = L && L.name === nameVal() && Date.now() - L.at < 3000 && snap && L.snap.width === snap.width ? L.ranked[0] : null;
+  if (!snap) { // no camera picture: tick it off and save the spot with what's known
+    const ok = storeKey() ? saveSpot("found", { aisle: shotLoc && shotLoc.aisle || "", zone: shotCold ? "Cooler" : "", level: levelFromShelf(shotLoc && shotLoc.shelf) || knownLevel(nameVal()), note: "found it button" }) : false;
+    if (!ok) markCurrent("found");
+    finishAuto(""); flashTick(); setState("go", "Found it", "Saved." + nextLine()); setTimeout(nextItem, 900); return;
+  }
+  if (paused) { paused = false; $("pauseBtn").textContent = "Pause"; } // a shopper's tap counts even while paused
+  frameOcr = top && L.words ? { w: L.words, tw: [] } : null;
+  const done = found(snap, { score: top ? top.pct / 100 : null, text: "button" + (top && top.text ? " " + top.text : ""), box: top ? top.box : null, how: "button", color: "#3ddc84" }, null, true, "");
+  if (done) { flashTick(); stopNext(); setTimeout(() => { if ($("resumeBtn").textContent === "Next item") $("resumeBtn").click(); }, 900); }
+}
+$("saveBtn").onclick = foundNow;
+// The old form (aisle, part of the store, how high, out of stock) stays one long-press away.
+let saveHold = 0;
+$("saveBtn").addEventListener("pointerdown", () => { clearTimeout(saveHold); saveHold = setTimeout(() => { saveHold = -1; openSpotSheet(); }, 700); });
+["pointerup", "pointerleave", "pointercancel"].forEach(ev => $("saveBtn").addEventListener(ev, () => { if (saveHold !== -1) clearTimeout(saveHold); }));
+$("saveBtn").addEventListener("click", e => { if (saveHold === -1) { saveHold = 0; e.stopImmediatePropagation(); } }, true);
+function openSpotSheet() {
   if (!nameVal()) { setState("", "Add the item", "Add the order screenshot or type the item first."); return; }
   if (!$("store").value) { setState("", "Pick the store", "Choose the store at the top so the spot is saved for that store."); return; }
   chips("spZone", ZONES); chips("spLevel", LEVELS);
@@ -993,7 +1028,7 @@ async function logScan(r) {
     const { error } = await sb.from("scans").insert({ id, app_version: APP_VERSION, store: storeKey() || null, item: r.item.slice(0, 200), item_key: itemKey(r.item) || null,
       method: r.method, found: r.found !== false, score: Number.isFinite(r.score) ? r.score : null, matched: (r.matched || "").slice(0, 200) || null, box,
       frame_w: r.W || null, frame_h: r.H || null, ai: r.ai || null, local_best: r.local_best || null, ocr, photo_path,
-      review: r.method === "ai" ? "pending" : "none" }); // every AI answer waits in the review queue for a spot check
+      review: r.method === "ai" || (r.method === "button" && !box) ? "pending" : "none" }); // AI answers, and Found it taps with no box, wait for a spot check // every AI answer waits in the review queue for a spot check
     return error ? null : id;
   } catch { return null; }
 }
@@ -1206,13 +1241,14 @@ $("resumeBtn").onclick = () => {
   lastFind = null;
   finishAuto(""); $("undoBtn").hidden = !prevFind;
   if (prevFind) { $("undoBtn").textContent = "Last one was wrong"; prevTimer = setTimeout(() => { prevFind = null; if (!lastFind) { $("undoBtn").hidden = true; $("undoBtn").textContent = "Wrong item"; } }, 90e3); }
-  if (order.length && order[current] && order[current].status && sameItem(order[current].name, nameVal())) { $("resumeBtn").textContent = "Keep scanning"; if (nextItem()) return; } frozen.style.display = "none"; clearOverlay(); $("resumeBtn").hidden = true; $("pauseBtn").hidden = false; paused = false; loop(); };
+  if (order.length && order[current] && order[current].status && sameItem(order[current].name, nameVal())) { $("resumeBtn").textContent = "Keep scanning"; nextItem(); } // the next item, then straight back to scanning
+  frozen.style.display = "none"; clearOverlay(); $("resumeBtn").hidden = true; $("pauseBtn").hidden = false; paused = false; loop(); };
 
 // How sure a match must be. On real Fry's and Sprouts tags: right tag 0.74-0.90, closest look-alike 0.48.
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-16-colour1";
+const APP_VERSION = "2026-12-16-found1";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -1582,16 +1618,17 @@ function hint(best) {
 }
 function found(snap, best, second, strong, code) {
   if (paused) return false; // something else already found it (a word check can answer mid-frame)
-  if (!/^barcode/.test(best.text)) {
+  if (!/^barcode/.test(best.text) && best.how !== "button") {
     const why = typeClash(nameVal(), best.text.replace(/^(label|learned) /, "") + (best.how === "haiku" ? "" : " " + wordsNear(best.box, frameOcr && frameOcr.w)));
-    if (why && best.how !== "tap") { notSure(best, why); return false; } // a tap is the person's own word: trust it
+    if (why && best.how !== "tap" && best.how !== "button") { notSure(best, why); return false; } // a tap is the person's own word: trust it
   }
   paused = true; buzz([150, 80, 150]);
   const byCode = /^barcode/.test(best.text), byLearned = /^learned /.test(best.text), byLabel = /^label /.test(best.text) || byLearned, hadCode = codeFor(nameVal());
   if (code && !byCode) learnCode(nameVal(), code);
   frozen.width = snap.width; frozen.height = snap.height; frozen.getContext("2d").drawImage(snap, 0, 0); frozen.style.display = "block";
-  drawBoxes(snap, best, true);
-  let msg = best.how === "tap" ? `You tapped the box. That's your item.`
+  if (best.box) drawBoxes(snap, best, true); else clearOverlay();
+  let msg = best.how === "button" ? `Saved.`
+    : best.how === "tap" ? `You tapped the box. That's your item.`
     : byLearned ? `The package reads ${q(best.text.slice(8))}, which Shelf Spotter learned for this item. It's in the box.`
     : byLabel ? `The package reads ${q(best.text.slice(6))}. That's your item, in the box.`
     : byCode ? `Barcode number matches. Your item sits right above this tag. Slot looks empty? Check behind the front row.`
@@ -1604,7 +1641,7 @@ function found(snap, best, second, strong, code) {
     // Only ask for the shelf on a new product: reuse the screenshot's shelf number or what's already on the map.
     const known = levelFromShelf(shotLoc && shotLoc.shelf) || knownLevel(nameVal());
     const ok = saveSpot("found", { aisle: shotLoc && shotLoc.aisle || "", zone: shotCold ? "Cooler" : "",
-      level: known, note: (code ? "code: " + code + " " : "") + "tag: " + pretty(best.text).slice(0, 60) });
+      level: known, note: best.how === "button" ? "found it button" : (code ? "code: " + code + " " : "") + "tag: " + pretty(best.text).slice(0, 60) });
     // No Top / Middle / Low question: the shelf comes from the screenshot, what's already known, or an Ask AI photo.
     const lv = lastAuto && lastAuto.e.level;
     if (ok) { msg += " <b>Spot saved" + (lv ? " (" + lv.toLowerCase() + " shelf)" : "") + ".</b>"; finishAuto(lv || ""); }
@@ -1879,7 +1916,7 @@ function setMini(on) {
   try { localStorage.setItem("ss-mini", on ? "1" : ""); } catch {}
 }
 $("foldBtn").onclick = () => setMini(!document.querySelector(".top").classList.contains("mini"));
-function selectItem(i) { current = i; saveOrder(); useItem(order[i]); drawList(); setMini(true); if (paused && !$("resumeBtn").hidden) $("resumeBtn").click(); }
+function selectItem(i) { current = i; saveOrder(); useItem(order[i]); drawList(); setMini(true); if (paused && !$("resumeBtn").hidden) setTimeout(() => { if (paused && !$("resumeBtn").hidden) $("resumeBtn").click(); }); } // later: a click inside a click is ignored
 function markCurrent(status) {
   if (current < 0 || !order[current] || !sameItem(order[current].name, nameVal())) return;
   order[current].status = status; saveOrder(); drawList(); if (document.querySelector(".top").classList.contains("mini")) setMini(true);
