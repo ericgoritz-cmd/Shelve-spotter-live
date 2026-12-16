@@ -81,6 +81,7 @@ input[type=file] { display: none; }
 .row.done .rn::before { content: "✓ "; color: var(--go); font-weight: 800; }
 .row.out .rn::before { content: "✗ "; color: var(--stop); font-weight: 800; }
 [hidden] { display: none !important; }
+.wordcheck { color: #3ddc84; font-weight: 700; margin-top: 2px; }
 </style>
 </head>
 <body>
@@ -124,7 +125,7 @@ input[type=file] { display: none; }
 </div>
 
 <div class="bottom">
-  <div class="status"><span class="dot" id="dot"></span><div><b id="state">Loading</b><p class="detail" id="detail">Getting the tag reader ready…</p></div></div>
+  <div class="status"><span class="dot" id="dot"></span><div><b id="state">Loading</b><p class="detail" id="detail">Getting the tag reader ready…</p><p class="detail wordcheck" id="wordCheck" hidden></p></div></div>
   <div class="ctrls">
     <button class="btn tag" id="resumeBtn" type="button" hidden>Keep scanning</button>
     <button class="btn" id="pauseBtn" type="button" hidden>Pause</button>
@@ -1161,7 +1162,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-16-haiku";
+const APP_VERSION = "2026-12-16-haiku2";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -1269,29 +1270,38 @@ function colorWord(name, words, boxes) {
 // Only the words read inside the boxes go out (no photo), at most once a second and only when they change. Free: no AI read used.
 let wordAskAt = 0, wordAskKey = "", wordAskBusy = false;
 function boxWords(b, words) {
-  const pad = (b[2] - b[0]) * 0.2;
-  return words.filter(w => { const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
-    return (w.conf == null || w.conf >= 40) && cx >= b[0] - pad && cx <= b[2] + pad && cy >= b[1] - pad && cy <= b[3] + pad && /[A-Za-z0-9]{2,}/.test(w.text); })
-    .sort((a, c) => (Math.abs(a.y0 - c.y0) > 12 ? a.y0 - c.y0 : a.x0 - c.x0)).map(w => w.text).join(" ").slice(0, 200);
+  // The words on the package and just around it, including the shelf tag under it.
+  const w = b[2] - b[0], h = b[3] - b[1], x0 = b[0] - w * 0.5, x1 = b[2] + w * 0.5, y0 = b[1] - h * 0.6, y1 = b[3] + h * 0.9;
+  const seen = new Set();
+  return words.filter(t => { const cx = (t.x0 + t.x1) / 2, cy = (t.y0 + t.y1) / 2;
+    return (t.conf == null || t.conf >= 30) && cx > x0 && cx < x1 && cy > y0 && cy < y1 && /[A-Za-z0-9]{2,}/.test(t.text); })
+    .sort((a, c) => (Math.abs(a.y0 - c.y0) > 12 ? a.y0 - c.y0 : a.x0 - c.x0))
+    .map(t => t.text.trim()).filter(t => { const k = t.toUpperCase(); if (seen.has(k)) return false; seen.add(k); return true; })
+    .join(" ").slice(0, 200);
+}
+let wordCheckTimer = 0;
+function wordCheck(text) {
+  const el = $("wordCheck"); if (!el) return; clearTimeout(wordCheckTimer);
+  el.textContent = text; el.hidden = !text;
+  if (text) wordCheckTimer = setTimeout(() => { el.hidden = true; }, 3000);
 }
 function askWords(snap, name, words, boxes) {
   if (!sb || !sbUser || wordAskBusy || !boxes.length) return false;
-  // A box is worth asking about only if it shows at least one word of the item's name (4+ letters).
-  const toks = TagMatch.itemTokens(name).filter(t => t.length >= 4);
-  const hasTok = s => s.toUpperCase().replace(/[’']/g, "").split(/[^A-Z0-9]+/).some(T => T.length >= 4 && toks.some(t => TagMatch.tokScore(t, T) >= 0.7));
-  const cand = boxes.slice(0, 6).map((b, i) => ({ i, words: boxWords(b, words) })).filter(x => hasTok(x.words));
+  const cand = boxes.slice(0, 6).map((b, i) => ({ i, words: boxWords(b, words) })).filter(x => /[A-Za-z]{3,}/.test(x.words));
   if (!cand.length) return false;
   const key = name + "|" + cand.map(x => x.words).join("|");
   if (key === wordAskKey || Date.now() - wordAskAt < 1000) return false;
   wordAskKey = key; wordAskAt = Date.now(); wordAskBusy = true;
+  wordCheck("Asking AI about the blue box…");
   const ocrThen = { w: words, tw: [] };
   const p = sb.functions.invoke("shelf-words", { body: { item: name, boxes: cand } }).then(({ data, error }) => {
-    if (error || !data || data.sure !== true || data.box == null) return;
-    const hit = cand.find(x => x.i === data.box);
-    if (!hit || !running || paused || nameVal() !== name) return; // moved on meanwhile: drop the answer
+    if (!running || paused || nameVal() !== name) { wordCheck(""); return; } // moved on meanwhile: drop the answer
+    if (error || !data || data.sure !== true || data.box == null) { wordCheck(error ? "" : "AI: not this one"); return; }
+    const hit = cand.find(x => x.i === data.box); if (!hit) { wordCheck("AI: not this one"); return; }
+    wordCheck("");
     frameOcr = ocrThen;
     found(snap, { score: 0.9, text: "label " + hit.words.slice(0, 80), box: boxes[hit.i], how: "haiku", color: "#3ddc84" }, null, true, "");
-  }).catch(() => {}).finally(() => { wordAskBusy = false; });
+  }).catch(() => wordCheck("")).finally(() => { wordAskBusy = false; });
   window.__wordAsk = p;
   return true;
 }
@@ -1366,6 +1376,7 @@ async function loop() {
       if (best && best.score >= MATCH_AT) { const code = await codeNear(snap, tagWords, best.box); if (found(snap, best, res[1], true, code)) break; continue; }
       if (best && best.score >= MAYBE_AT) { hint(best); continue; }
       if (lab && lab.score >= TUNING.LABEL_LOW_AT) { hint({ ...lab, text: "label " + lab.text }); continue; }
+      if (colorPicks.length && tagWords !== words) askWords(snap, name, words.concat(tagWords), colorPicks);
       const seen = tagWords.filter(w => (w.conf == null || w.conf > 60) && /[A-Za-z]{3,}/.test(w.text)).slice(0, 8).map(w => w.text).join(" ");
       clearOverlay(); if (colorPicks.length) drawColor(colorPicks);
       setState("scan", colorPicks.length ? "Colors match" : "Scanning", (colorPicks.length ? "Look in the blue box. Hold steady and it checks the words too."
