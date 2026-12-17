@@ -42,6 +42,8 @@ input[type=text], input[type=email], input[type=password] { width: 100%; font-si
   <h1>Shelf Spotter review</h1>
   <div class="tabs" id="tabs" hidden>
     <button class="tab" data-q="finds" aria-pressed="true">All finds</button>
+    <button class="tab" data-q="close" aria-pressed="false">Close calls</button>
+    <button class="tab" data-q="misses" aria-pressed="false">Misses</button>
     <button class="tab" data-q="wrong" aria-pressed="false">Shopper said wrong</button>
     <button class="tab" data-q="approved" aria-pressed="false">Fixed</button>
     <button class="tab" data-q="rejected" aria-pressed="false">Wrong</button>
@@ -70,6 +72,8 @@ const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const HOW = { tag: "shelf tag", label: "package words", color: "colours + a word", barcode: "barcode", learned: "learned words", ai: "Ask AI",
   haiku: "AI word check", tap: "shopper tapped the box", button: "shopper tapped Found it" };
 let queue = "finds";
+const isClose = r => !!(r.ai && r.ai.close);
+const closeSpot = a => { const t = [a.aisle && "Aisle " + esc(a.aisle), a.side && esc(a.side), a.section && esc(a.section), a.cooler && "cooler"].filter(Boolean).join(" · "); return t ? "<br>From the order: " + t : ""; };
 // Same item words as Find it (index.html, TagMatch.itemTokens), so a fix teaches the same brand and item key the phones look up.
 const STOP = new Set(["THE","AND","OF","WITH","FOR","IN","A","AN","BY","OR","TO","SOUP","CAN","PACK","EACH","OZ","LB","LBS","CT","FL","G","ML","PK","COUNT","OUNCE","OUNCES","PROOF","BOTTLE","BOTTLES","JAR","BOX","BAG","CANS","SIZE","VALUE","NEW","UNIT","PRICE","PER","YOU","PAY","SAVE","RETAIL","REG","SALE","EACH","LIMIT","KROGER","FRYS","CARD","PRICES","DIGITAL","COUPON","FINAL","BUY","GET","FREE","WHEN","ITEM","ITEMS","OFF","ORGANIC","ORG","BEAUTY","GROCERY","DAIRY","FROZEN","PRODUCE","DELI","MEAT","BAKERY","PHARMACY","HBC","GM","HOUSEHOLD","CLEANING","PAPER","BABY","PET","LIQUOR","WINE","BEER","NATURAL","FOODS","SNACKS","BEVERAGE","BEVERAGES","FO","NBEST","CS","GLUTEN","HEALTHY","SAVINGS","VALID","THRU"]);
 const norm = t => (t || "").toUpperCase().replace(/[\u2019']/g, "").replace(/[^A-Z0-9.]+/g, " ").trim();
@@ -122,12 +126,17 @@ async function counts() {
 async function load() {
   $("list").innerHTML = ""; $("status").textContent = "Loading…"; counts();
   // All finds = every shopper's saved finds not yet checked (phone finds and AI finds), newest first, with a photo and a box.
-  const qs = queue === "finds" ? ["none", "pending"] : [queue];
+  const open = ["finds", "close", "misses"].includes(queue), qs = open ? ["none", "pending"] : [queue];
   const got = await Promise.all(qs.map(q => sb.rpc("review_queue", { p_review: q, p_limit: 100 })));
   const bad = got.find(g => g.error); if (bad) { $("status").textContent = "Couldn't load: " + bad.error.message; return; }
   let data = got.flatMap(g => g.data || []).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-  if (queue === "finds") data = data.filter(r => r.found !== false && r.photo_path && r.frame_w && (r.box || r.method === "button")); // a Found it tap may have no box yet
-  $("status").textContent = data.length ? "Drag the green box onto the right item, then Save the fix. Or mark it Wrong item." : queue === "finds" ? "Nothing waiting. Nice." : "Nothing here yet.";
+  if (queue === "finds") data = data.filter(r => !isClose(r) && r.found !== false && r.photo_path && r.frame_w && (r.box || r.method === "button")); // a Found it tap may have no box yet
+  // Close calls: the shopper tapped "Close, not exact" (right area, box not on the item). Kept apart so the box can be moved.
+  if (queue === "close") data = data.filter(isClose);
+  // Misses: the AI didn't see the item. If it's in the photo after all, put the box on it and save.
+  if (queue === "misses") data = data.filter(r => r.found === false && !isClose(r));
+  $("status").textContent = data.length ? (queue === "misses" ? "If the item is in the photo, drag the green box onto it and Save the fix. If it isn't there, mark it Wrong item."
+    : "Drag the green box onto the right item, then Save the fix. Or mark it Wrong item.") : open ? "Nothing waiting. Nice." : "Nothing here yet.";
   for (const r of data) $("list").appendChild(await card(r));
 }
 
@@ -137,7 +146,7 @@ async function card(r) {
   let url = "";
   if (r.photo_path) { const { data } = await sb.storage.from("scan-photos").createSignedUrl(r.photo_path, 3600); url = data ? data.signedUrl : ""; }
   const ai = r.ai || {}, lb = r.local_best;
-  const what = r.method === "ai" ? (r.found ? "AI found it: " + esc(ai.where || "") + (ai.confidence ? " (" + esc(ai.confidence) + ")" : "") : "AI didn't see it. Tip: " + esc(ai.tip || ""))
+  const what = isClose(r) ? "Shopper said close, not exact. The box is near the item: move it onto the right one." + closeSpot(ai) : r.method === "ai" ? (r.found ? "AI found it: " + esc(ai.where || "") + (ai.confidence ? " (" + esc(ai.confidence) + ")" : "") : "AI didn't see it. Tip: " + esc(ai.tip || ""))
     : "Matched by " + esc(HOW[r.method] || r.method) + ": <b>" + esc(r.matched || "") + "</b>" + (r.score != null ? " (score " + Number(r.score).toFixed(2) + ")" : "");
   el.innerHTML = `
     <div class="ph">${url ? `<img alt="Scan photo">` : `<p class="note" style="color:#fff;padding:12px">No photo saved</p>`}</div>
