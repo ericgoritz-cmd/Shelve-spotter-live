@@ -933,7 +933,37 @@ function clueZone(z) {
   const el = $("zoneBand"); el.className = on ? "zone " + z : "zone"; el.hidden = !on;
 }
 setInterval(() => { if (zoneNow) clueZone(zoneNow); }, 1000);
-setInterval(() => { fetchTeam(storeKey()); if (nameVal()) fetchLearned(nameVal()); const tc = teamCache[storeKey()];
+// Saved store reads (Dec 17): each order screenshot is read once on the server into one row per item per store.
+// When an item loads, Find it looks there first: a saved aisle shows straight away, before camera matching or Ask AI.
+let savedFor = "";
+async function checkSaved() {
+  const n = nameVal(), k = storeKey(); if (!sb || !sbUser || !n || !k) return;
+  const tag = k + "|" + n; if (tag === savedFor) return; savedFor = tag;
+  try {
+    const { data, error } = await sb.rpc("shelfie_item_lookup", { p_store: k, p_name: n });
+    if (error || !data || !data.length || savedFor !== tag || nameVal() !== n) return;
+    const b = data.find(x => x.score >= 0.75); if (!b) return;
+    const where = [b.aisle && "Aisle " + b.aisle, b.side, !b.aisle && b.section].filter(Boolean).join(" · ") || b.location;
+    if (!where) return;
+    if (b.same_store && !(shotLoc && shotLoc.aisle) && b.aisle) shotLoc = Object.assign({}, shotLoc || {}, { aisle: b.aisle, side: b.side || "" });
+    if (!$("aisle").hidden && $("aisle").textContent) return; // the screenshot for this item already says where
+    $("aisle").textContent = (b.same_store ? "" : "At another " + b.store_key.split(" | ")[0] + " store: ") + where; $("aisle").hidden = false;
+  } catch {}
+}
+// Each order screenshot also goes to the server once, signed in only, in the background so nobody waits on it.
+// The server keeps the original private and reads every store and product detail (never customer details).
+const fileUrl = f => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(f); });
+async function sendShot(file, c) {
+  if (!sb || !sbUser) return;
+  try {
+    let image = await fileUrl(file);
+    if (image.length > 3800000 && c) image = c.toDataURL("image/jpeg", 0.85);
+    const st = { key: storeKey(), name: [$("store").value, $("branch").value.trim()].filter(Boolean).join(" ") };
+    const { data, error } = await sb.functions.invoke("shot-read", { body: { image, store: st, taken_at: new Date(file.lastModified || Date.now()).toISOString(), source: "app" } });
+    if (!error && data && data.items && data.items.length) savedFor = "";
+  } catch {}
+}
+setInterval(() => { checkSaved(); fetchTeam(storeKey()); if (nameVal()) fetchLearned(nameVal()); const tc = teamCache[storeKey()];
   const n = nameVal() + "|" + shotPrice + shotSpirits + shotCold + JSON.stringify(shotLoc) + storeKey() + loadMap().length + (tc ? tc.at : 0) + !!sbUser; if (n === lastHintFor) return; lastHintFor = n;
   const nm = nameVal(), learned = nm ? learnedHint(nm) : "", team = nm ? teamHint(nm) : "";
   const cold = (shotCold || COLD.test(nm.toUpperCase())) ? "Cooler item: open the door before you sweep. The scanner can't read tags through the glass." : "";
@@ -1289,7 +1319,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-17-found2";
+const APP_VERSION = "2026-12-17-shots1";
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -2021,7 +2051,9 @@ $("shotInput").onchange = async e => {
   for (const f of files) {
     try {
       const r = await readImage(f);
-      if (isOrderList(r)) {
+      const list = isOrderList(r);
+      if (list || /\$/.test(r.full) || r.c.height / r.c.width >= 1.6) sendShot(f, r.c); // an order screen, not a camera photo
+      if (list) {
         const found = parseOrderList(r);
         // A list that shares nothing with the saved one is a NEW order: drop the old one so its items stop coming back.
         if (!added && order.length && !found.some(it => order.some(o => sameItem(o.name, it.name)))) { order = []; current = -1; }
