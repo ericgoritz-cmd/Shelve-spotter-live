@@ -1400,7 +1400,20 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-17-close1";
+const APP_VERSION = "2026-12-17-arrow2";
+// Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
+// On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
+async function checkForNewer() {
+  try {
+    if (aiBusy || frozen.style.display === "block") return;
+    const r = await fetch(location.pathname + "?v=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) return;
+    const m = /const APP_VERSION = "([^"]+)"/.exec(await r.text());
+    if (m && m[1] > APP_VERSION && !aiBusy && frozen.style.display !== "block") location.reload();
+  } catch {}
+}
+setTimeout(checkForNewer, 4000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") setTimeout(checkForNewer, 1500); });
 
 // ---------- Reading the product itself (can, box, bottle) ----------
 // Every key word of the item's name close together on one package, brand included. "Close together" keeps
@@ -1867,11 +1880,14 @@ function drawBoxes(snap, best, strong, label, pad) {
     g.fillStyle = col; g.fillRect(tx, ty - 26, tw, 26); g.fillStyle = "#2a2200"; g.fillText(t, tx + 8, ty - 7);
   }
 }
-// A big arrow from outside the box, on the side with the most room, its tip just inside the box edge: it always points IN.
+// A big arrow from outside the box, its tip just inside the box edge: it always points IN, from above when there is room.
 function arrowInto(g, x0, y0, x1, y1, a, col) {
+  [x0, x1] = [Math.min(x0, x1), Math.max(x0, x1)]; [y0, y1] = [Math.min(y0, y1), Math.max(y0, y1)]; // corners in any order still point IN
   const W = overlay.clientWidth, H = overlay.clientHeight, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-  const room = [["up", y0], ["down", H - y1], ["left", x0], ["right", W - x1]].sort((p, q) => q[1] - p[1]);
-  const side = (room.find(r => r[1] > a * 3.2) || [null])[0];
+  // Pointing down from above reads right way up, so above comes first; then the wider side; below only as a last resort.
+  const need = a * 3.2, lr = x0 >= W - x1 ? [["left", x0], ["right", W - x1]] : [["right", W - x1], ["left", x0]];
+  const room = [["up", y0], ...lr, ["down", H - y1]];
+  const side = (room.find(r => r[1] > need) || [null])[0];
   if (!side) return null;
   const len = a * 2.6, gap = -4; // negative gap: the tip crosses the box line
   const tip = side === "up" ? [cx, y0 - gap] : side === "down" ? [cx, y1 + gap] : side === "left" ? [x0 - gap, cy] : [x1 + gap, cy];
