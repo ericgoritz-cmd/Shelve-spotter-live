@@ -1256,6 +1256,65 @@ function forgetFind(f) {
   delete learnedCache[brandOf(f.name)];
 }
 
+// ---------- Found here before (Supabase function "saved-find"), Dec 18 on Eric's go ----------
+// Before any AI runs: if this item was already found at this store (a saved find with its shelf photo and box), Ask AI shows that
+// first. It costs one read, same as Ask AI. "That's it" verifies the spot and gives the read back; "Not there, Ask AI" runs the AI.
+const savedHas = {}; let savedSkip = "", savedNow = null, savedAskAt = 0;
+const savedKey = () => { const st = storeKey(), n = nameVal(); return st && n ? st + "||" + itemKey(n) : ""; };
+async function savedCheck() {
+  const k = savedKey(); if (!k || !sb || !sbUser || k in savedHas || Date.now() - savedAskAt < 2000) return;
+  savedAskAt = Date.now(); savedHas[k] = null;
+  try { const { data, error } = await within(sb.functions.invoke("saved-find", { body: { mode: "check", store: storeKey(), item_key: itemKey(nameVal()) } }), 8000);
+    savedHas[k] = !error && !!(data && data.has); } catch { delete savedHas[k]; }
+}
+setInterval(savedCheck, 1000);
+function savedWhen(t) { const d = new Date(t); return isNaN(d) ? "" : d.toLocaleDateString([], { month: "short", day: "numeric" }); }
+async function savedShow(name) {
+  const k = savedKey();
+  let data = null;
+  try { const r = await within(sb.functions.invoke("saved-find", { body: { mode: "use", store: storeKey(), item_key: itemKey(name) } }), 10000); data = r.data;
+    if (r.error) { try { data = await r.error.context.json(); } catch {} } } catch {}
+  if (data && data.out_of_reads) { setState("stop", "Out of free AI reads", "You've used all your free reads. Scanning with the camera still works."); return "stop"; }
+  if (!data || !data.has || !data.photo) { savedHas[k] = false; return "none"; }
+  const img = new Image(); img.crossOrigin = "anonymous";
+  const ok = await new Promise(res => { img.onload = () => res(true); img.onerror = () => res(false); img.src = data.photo; setTimeout(() => res(false), 10000); });
+  if (!ok || !img.naturalWidth) { setState("stop", "Couldn't load the saved photo", "Tap Ask AI to look with the camera instead."); savedSkip = k; return "stop"; }
+  const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight; c.getContext("2d").drawImage(img, 0, 0);
+  frozen.width = c.width; frozen.height = c.height; frozen.getContext("2d").drawImage(c, 0, 0); frozen.style.display = "block";
+  grab.width = c.width; grab.height = c.height;
+  const kx = c.width / (data.frame_w || c.width), ky = c.height / (data.frame_h || c.height), b = (data.box || []).map(Number);
+  if (b.length === 4 && b.every(Number.isFinite)) drawBoxes(c, { box: [b[0] * kx, b[1] * ky, b[2] * kx, b[3] * ky] }, true, "FOUND HERE BEFORE", 8); else clearOverlay();
+  savedNow = { id: data.id, name, box: b.length === 4 ? [b[0] * kx, b[1] * ky, b[2] * kx, b[3] * ky] : null, snap: c };
+  const where = [data.aisle && "Aisle " + data.aisle, data.side, data.where, data.shelf && data.shelf !== "unknown" && !/shelf/i.test(data.where || "") && data.shelf + " shelf"].filter(Boolean).join(" · ");
+  const left = data.reads_left != null ? " · " + data.reads_left + " free read" + (data.reads_left === 1 ? "" : "s") + " left" : "";
+  setState("go", "Found here before", (where ? "<q>" + esc(where) + "</q><br>" : "") + "<small>Saved " + esc(savedWhen(data.at)) + (data.confirmed ? " · checked by " + data.confirmed + " shopper" + (data.confirmed === 1 ? "" : "s") : "") + left + "</small>"
+    + '<br><button class="btn tag" id="savedYes" type="button">That\'s it</button> <button class="btn" id="savedNo" type="button">Not there, Ask AI</button>'
+    + "<br><small>That's it gives this read back.</small>");
+  $("savedYes").onclick = savedYes; $("savedNo").onclick = savedNo;
+  return "shown";
+}
+function savedAnswer(answer) {
+  const s = savedNow; if (!s || !s.id) return Promise.resolve(null);
+  s.answered = answer;
+  return within(sb.functions.invoke("saved-find", { body: { mode: "answer", id: s.id, answer } }), 10000).then(r => r.data).catch(() => null);
+}
+function savedYes() {
+  const s = savedNow; if (!s || s.answered) return;
+  const name = s.name;
+  savedAnswer("right").then(d => { if (d && d.earned) savedNote("Read given back" + (d.reads_left != null ? ": " + d.reads_left + " left" : "") + "."); });
+  logScan({ method: "learned", found: true, item: name, matched: "found here before, confirmed", box: null, W: null, H: null, ai: { saved_id: s.id, confirmed: true } });
+  buzz([150, 80, 150]); flashTick(); markCurrent("found");
+  $("pauseBtn").hidden = true; $("resumeBtn").hidden = false; $("resumeBtn").textContent = order.some(it => !it.status) ? "Next item" : "Keep scanning";
+  setState("go", "Found it", "Thanks for checking. That spot is now confirmed." + (order.some(it => !it.status) ? nextLine() : ""));
+  if (order.some(it => !it.status)) autoNext();
+  savedNow = null;
+}
+function savedNo() {
+  const s = savedNow; if (!s || s.answered) return;
+  savedAnswer("not_there"); savedSkip = savedKey(); savedNow = null;
+  frozen.style.display = "none"; clearOverlay(); aiBusy = false; paused = false;
+  $("aiBtn").click();
+}
 // ---------- Ask AI (Supabase function "shelf-ai") ----------
 // Sends one camera frame + the item name to Claude (Haiku). The key stays in Supabase; only signed-in shoppers can use it.
 let aiBusy = false;
@@ -1265,6 +1324,16 @@ $("aiBtn").onclick = async () => {
   if (!name) { setState("", "Add the item", "Type the item name first, then tap Ask AI."); return; }
   if (!sb) { setState("stop", "AI not ready", "Couldn't reach Supabase. Check your signal and reload."); return; }
   if (!sbUser) { setState("stop", "Sign in first", "Ask AI is for signed-in shoppers. Tap Save spot, then sign in at the bottom."); return; }
+  // A saved find for this item at this store comes first (unless the shopper just said it's not there).
+  const sk = savedKey();
+  if (sk && savedHas[sk] === true && savedSkip !== sk) {
+    aiBusy = true; paused = true; $("aiBtn").textContent = "Checking…";
+    setState("scan", "Checking saved finds", "This item was found here before. Loading that shelf photo…");
+    const how = await savedShow(name);
+    aiBusy = false; $("aiBtn").textContent = "Ask AI where it is";
+    if (how !== "none") { $("pauseBtn").hidden = true; $("resumeBtn").textContent = "Keep scanning"; $("resumeBtn").hidden = false; return; }
+    paused = false;
+  }
   if (!video.videoWidth) return;
   aiBusy = true; paused = true; $("aiBtn").textContent = "Asking…";
   // One frame at 1568px (the most detail Claude uses), so small or half-hidden cans are still readable.
@@ -1408,7 +1477,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-18-tap1";
+const APP_VERSION = "2026-12-18-tap2"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
