@@ -1408,7 +1408,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-18-restore1";
+const APP_VERSION = "2026-12-18-tap1";
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -1588,7 +1588,7 @@ function wordTick() {
 setInterval(wordTick, 250);
 
 // ---------- Scan loop: read a frame, match, repeat ----------
-const QUICK_GUESS = true;
+const QUICK_GUESS = false; // PARKED (Eric, Dec 18 call: "Pull the whole Haiku guess. Park it."); true brings it all back
 let looping = false, colorStreak = 0, lastTop = null, frameOcr = null;
 const boxIoU = (a, b) => { const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
   const i = ix * iy; return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i || 1); };
@@ -1605,8 +1605,8 @@ async function loop() {
       grab.width = Math.round(vw * k); grab.height = Math.round(vh * k);
       grab.getContext("2d").drawImage(video, 0, 0, grab.width, grab.height);
       const snap = document.createElement("canvas"); snap.width = grab.width; snap.height = grab.height; snap.getContext("2d").drawImage(grab, 0, 0);
-      // The quick colour guess ("Shelfie thinks here" box while the camera runs) is off: Eric, Dec 18 at Fry's, "Pull it out."
-      // With no guess, nothing is drawn, nothing can be tapped, and no box is guessed for Found it. Set QUICK_GUESS true to bring it back.
+      // Automatic guessing while the camera runs is PARKED (QUICK_GUESS false): no colour boxes or percentages, no "Shelfie thinks here",
+      // no Haiku word check (shelf-words), no guessed box for Found it. Ask AI ("AI thinks it's here") and the tag/label/barcode reading are unchanged.
       const colorPicks = QUICK_GUESS ? colorLook(grab) : [];
       if (colorPicks.length) {
         showRanked(snap, name, [], colorPicks); // colours first; redrawn with the words once they're read
