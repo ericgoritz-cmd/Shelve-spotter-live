@@ -36,6 +36,12 @@
   .done h2 { font-size:1.35rem; margin:8px 0 6px; }
   .done p { margin:0 0 10px; }
   .fine { margin:18px 0 0; text-align:center; color:var(--muted); font-size:.85rem; }
+  .info { margin-top:18px; }
+  .info h2 { font-size:1.15rem; margin:0 0 8px; }
+  .info p { margin:0 0 10px; }
+  .info ol { margin:0 0 4px; padding-left:1.3em; }
+  .info li { margin:0 0 10px; }
+  .info li:last-child { margin-bottom:0; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -71,10 +77,36 @@
   <section class="card done" id="doneCard" hidden>
     <div class="check" aria-hidden="true">&#10003;</div>
     <h2 id="doneTitle">You're on the list!</h2>
-    <p id="doneText">Thanks for signing up. The first testers get an invite from Google Play at the email you gave. Everyone else is on the waitlist, and we'll let you know when there's room.</p>
+    <p id="doneText">Thanks for signing up. The first testers get an invite from Google Play at the email you gave. Everyone else is on the waitlist, and we'll let you know when there's room. Thank you for helping make Shelfie better!</p>
   </section>
 
-  <p class="fine">We only use your email for your tester invite and Shelfie updates. We never share it.</p>
+  <section class="card info" id="thanks">
+    <h2>Thank you for helping!</h2>
+    <p>To make Shelfie better, we have to go through this testing stage, and we really appreciate your time and effort. All your feedback is great, good or bad.</p>
+  </section>
+
+  <section class="card info" id="expect">
+    <h2>Before you install Shelfie: what to expect</h2>
+    <p>Heads up: you'll see a few scary-looking warnings. That's normal for any app that isn't in the Play Store yet. Shelfie is brand new and still in testing, so Google and Android are just being careful.</p>
+    <ol>
+      <li><b>The email:</b> comes from Firebase App Distribution, Google's service for sending test apps. It says Eric invited you to test Shelfie.</li>
+      <li><b>Sign in with Google:</b> use the same Gmail you signed up with.</li>
+      <li><b>Google's permission screen:</b> it says Firebase can "see, edit, create and delete" your tester info. That only means your tester invite. It can't touch your phone, photos, contacts or files.</li>
+      <li><b>Allow the install:</b> your phone asks whether to allow installs from this source. Say yes. Every test app needs this.</li>
+      <li><b>"Unrecognized app" warning:</b> Play Protect says it hasn't seen Shelfie before, because it's new. Tap More details, then Install anyway.</li>
+      <li><b>Create your account:</b> open Shelfie, tap Create account, and use the same Gmail.</li>
+      <li><b>Camera and location:</b> Shelfie asks before using your camera, and asks for your location so it can find the store you're in. You can say no to either.</li>
+      <li><b>The shopping bubble (optional):</b> if you turn on the floating bubble, your phone asks first, because the bubble reads the item name on your screen. You can skip it.</li>
+    </ol>
+  </section>
+
+  <section class="card info" id="privacy">
+    <h2>About your info</h2>
+    <p>Shelfie uses your Gmail only for your invite and your account. It sees what you point the camera at when you scan, your screen only while the bubble is on, and your location only to find the store you're in. Shelf photos from your scans are saved so Shelfie can learn where products sit.</p>
+    <p>We never sell or share your personal info. The only thing Shelfie learns is where products sit on store shelves.</p>
+  </section>
+
+  <p class="fine">We only use your email for your tester invite and Shelfie updates.</p>
 </main>
 <script>
 (function () {
