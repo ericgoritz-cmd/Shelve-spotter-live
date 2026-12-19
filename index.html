@@ -1379,7 +1379,7 @@ $("aiBtn").onclick = async () => {
       if (b && b.every(v => v >= 0 && v <= 100) && b[2] > b[0] && b[3] > b[1]) {
         grab.width = c.width; grab.height = c.height;
         const W = send.width, X = v => Math.max(0, v * W / 100 - strip);
-        if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, false, "NOT SURE", 8); }
+        if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, true, "SHELFIE THINKS IT'S HERE", 8); } // Eric, Dec 19: every Ask AI find gets the tag and arrow
       }
       setState("warn", "AI isn't sure this is your item", "<q>" + esc(data.where || "Maybe here") + "</q><br>Check the label. If it's right, tap Save spot. If not, keep looking.<br><small>Answered in " + secs + "s" + left + "</small>"); }
     else if (data.found) { buzz([150, 80, 150]);
@@ -1388,7 +1388,7 @@ $("aiBtn").onclick = async () => {
       if (b && b.every(v => v >= 0 && v <= 100) && b[2] > b[0] && b[3] > b[1]) {
         grab.width = c.width; grab.height = c.height;
         const W = send.width, X = v => Math.max(0, v * W / 100 - strip); // whole-image % back to the shelf photo
-        if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, true, "AI SAYS HERE", 8); }
+        if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, true, "SHELFIE THINKS IT'S HERE", 8); }
       } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + left + "</small>"); }
     else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + left + "</small>");
     const tShown = performance.now(); // the answer is on screen
@@ -1477,7 +1477,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-18-tap2"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-19-tag1"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
