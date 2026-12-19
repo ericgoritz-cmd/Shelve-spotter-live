@@ -36,7 +36,9 @@
   .done h2 { font-size:1.35rem; margin:8px 0 6px; }
   .done p { margin:0 0 10px; }
   .fine { margin:18px 0 0; text-align:center; color:var(--muted); font-size:.85rem; }
-  .info { margin-top:18px; }
+  .info { margin-top:18px; scroll-margin-top:12px; }
+  .card p.sub a { color:var(--go); font-weight:600; }
+  html { scroll-behavior:smooth; }
   .info h2 { font-size:1.15rem; margin:0 0 8px; }
   .info p { margin:0 0 10px; }
   .info ol { margin:0 0 4px; padding-left:1.3em; }
@@ -53,7 +55,7 @@
 
   <section class="card" id="formCard">
     <h2>Want to be one of the first testers?</h2>
-    <p class="sub">We'd love to have you. Shelfie is on Android phones for now. The first 20 people get an invite to try it, and everyone after that goes on the waitlist.</p>
+    <p class="sub">We'd love to have you. Shelfie is on Android phones for now. The first 20 people get an invite to try it, and everyone after that goes on the waitlist. <a href="#expect">See below for what to expect when your invite arrives.</a></p>
     <form id="signup" novalidate>
       <div class="field">
         <label for="name">Your name</label>
