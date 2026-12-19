@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shelfie: be a tester</title>
+<meta name="description" content="Type the item, point your camera at the shelf, and Shelfie shows you where it is. Sign up to be one of the first testers.">
+<meta property="og:title" content="Shelfie: be one of the first testers">
+<meta property="og:description" content="Type the item, point your camera at the shelf, and Shelfie shows you where it is.">
+<meta property="og:image" content="https://ericgoritz-cmd.github.io/Shelve-spotter-live/signup/shelfie-logo.png">
+<meta property="og:type" content="website">
+<link rel="icon" href="shelfie-logo.png">
+<style>
+  :root { --bg:#f9faf5; --ink:#17201d; --muted:#5d6b66; --line:#d9ded6; --go:#1f9d5c; --tag:#ffd23f; --bad:#b3261e; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width:440px; margin:0 auto; padding:20px 20px 40px; }
+  .logo { display:block; width:190px; height:auto; margin:4px auto 10px; }
+  h1 { font-size:1.6rem; line-height:1.2; margin:0 0 8px; text-align:center; }
+  .lead { margin:0 0 22px; text-align:center; color:var(--muted); }
+  .card { background:#fff; border:1.5px solid var(--line); border-radius:16px; padding:20px; }
+  .card h2 { font-size:1.15rem; margin:0 0 4px; }
+  .card p.sub { margin:0 0 16px; color:var(--muted); font-size:.95rem; }
+  label { display:block; font-weight:600; margin:0 0 6px; }
+  .hint { display:block; font-weight:400; color:var(--muted); font-size:.88rem; margin-top:2px; }
+  input[type=text], input[type=email] { width:100%; font:inherit; padding:13px 14px; border:1.5px solid var(--line); border-radius:12px; background:#fff; color:var(--ink); }
+  input:focus { outline:3px solid var(--tag); outline-offset:1px; border-color:var(--ink); }
+  .field { margin-bottom:16px; }
+  .hp { position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden; }
+  button { width:100%; font:inherit; font-weight:700; font-size:1.05rem; padding:14px; border:0; border-radius:12px; background:var(--ink); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:default; }
+  .msg { margin:12px 0 0; font-size:.95rem; }
+  .msg.bad { color:var(--bad); }
+  .done { text-align:center; }
+  .done .check { font-size:2.4rem; line-height:1; color:var(--go); }
+  .done h2 { font-size:1.35rem; margin:8px 0 6px; }
+  .done p { margin:0 0 10px; }
+  .fine { margin:18px 0 0; text-align:center; color:var(--muted); font-size:.85rem; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <img class="logo" src="shelfie-logo.png" alt="Shelfie, AI shelf spotter">
+  <h1>Find anything on the shelf, fast</h1>
+  <p class="lead">Type the item, point your camera at the shelf, and Shelfie highlights where it is.</p>
+
+  <section class="card" id="formCard">
+    <h2>Be one of the first testers</h2>
+    <p class="sub">Shelfie is on Android phones for now. The first 20 people get an invite to try it, and everyone else goes on the waitlist.</p>
+    <form id="signup" novalidate>
+      <div class="field">
+        <label for="name">Your name</label>
+        <input type="text" id="name" name="name" autocomplete="name" maxlength="80" required>
+      </div>
+      <div class="field">
+        <label for="email">Your Google Play email
+          <span class="hint">The Gmail you use on your Android phone. Google sends your tester invite there.</span>
+        </label>
+        <input type="email" id="email" name="email" autocomplete="email" inputmode="email" maxlength="200" required>
+      </div>
+      <div class="hp" aria-hidden="true">
+        <label for="website">Leave this empty</label>
+        <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
+      </div>
+      <button type="submit" id="go">Sign me up</button>
+      <p class="msg" id="msg" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+
+  <section class="card done" id="doneCard" hidden>
+    <div class="check" aria-hidden="true">&#10003;</div>
+    <h2 id="doneTitle">You're on the list!</h2>
+    <p id="doneText">Thanks for signing up. The first testers get an invite from Google Play at the email you gave. Everyone else is on the waitlist, and we'll let you know when there's room.</p>
+  </section>
+
+  <p class="fine">We only use your email for your tester invite and Shelfie updates. We never share it.</p>
+</main>
+<script>
+(function () {
+  var URL = "https://wllclgrxmlberpapjnva.supabase.co/rest/v1/rpc/shelfie_signup";
+  var KEY = "sb_publishable_x3nx627PNjxLMQdzApFkLQ_xeIGunpU";
+  var form = document.getElementById("signup");
+  var msg = document.getElementById("msg");
+  var go = document.getElementById("go");
+  function say(text, bad) { msg.textContent = text; msg.className = "msg" + (bad ? " bad" : ""); }
+  function done(title, text) {
+    document.getElementById("doneTitle").textContent = title;
+    if (text) document.getElementById("doneText").textContent = text;
+    document.getElementById("formCard").hidden = true;
+    document.getElementById("doneCard").hidden = false;
+  }
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var name = document.getElementById("name").value.trim();
+    var email = document.getElementById("email").value.trim();
+    var website = document.getElementById("website").value;
+    if (!name) { say("Please add your name.", true); return; }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { say("Please check your email address.", true); return; }
+    go.disabled = true; say("Signing you up...");
+    fetch(URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "apikey": KEY },
+      body: JSON.stringify({ p_name: name, p_email: email, p_website: website })
+    }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (res) {
+      if (res === "ok") done("You're on the list!");
+      else if (res === "already") done("You're already on the list", "That email is already signed up, so you're all set. We'll be in touch.");
+      else { go.disabled = false; say("Please check your name and email and try again.", true); }
+    }).catch(function () {
+      go.disabled = false; say("Something went wrong. Please try again in a minute.", true);
+    });
+  });
+})();
+</script>
+</body>
+</html>
