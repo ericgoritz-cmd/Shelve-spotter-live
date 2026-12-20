@@ -1100,7 +1100,7 @@ function ocrLite(ws) {
 }
 // Shrink a frame to a JPEG of about 100-200 KB.
 // The photo store takes files up to PHOTO_MAX (300 KB until its limit is raised; then 2500000 here).
-const PHOTO_MAX = 300000;
+const PHOTO_MAX = 2500000;
 async function fullJpeg(src) { // the frame at its own size, best quality that fits
   for (const qy of [0.9, 0.8, 0.7, 0.6]) { const b = await new Promise(res => src.toBlob(res, "image/jpeg", qy)); if (b && b.size <= PHOTO_MAX) return b; }
   return null;
@@ -1495,7 +1495,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-20-two1"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-20-two2"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
