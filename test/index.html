@@ -837,8 +837,12 @@ function saveSpot(status, preset) {
   else if (status === "out") setState("stop", "Marked out of stock", "Flagged for today" + (sb && sbUser ? ", for the whole team" : " on this phone") + ". It clears by tomorrow.");
   else setState("go", "Saved", "Next time at this store, you'll see " + q(spotText(e) || "this spot") + " straight away.");
 }
+// PARKED (Eric, Dec 20 call: "We're going to cut those out."): the team spots table and the saved-aisle lookup
+// never worked (404 / 403) and cost a round trip each on a slow store connection. true brings them back.
+const TEAM_CALLS = false;
 function shareSpot(rec) {
   if (rec.shared) return; rec.shared = true; const e = rec.e, status = e.status;
+  if (!TEAM_CALLS) return;
   if (sb && sbUser) sb.from("spots").insert({ store: e.store, item: e.item, item_key: itemKey(e.item), cat: e.cat || null, aisle: e.aisle || null,
       zone: e.zone || null, level: e.level || null, note: e.note || null, price: e.price, status }).select("id")
     .then(({ data, error }) => { if (error) setState("stop", "Saved on this phone only", "Couldn't share it with the team: " + esc(error.message));
@@ -849,7 +853,7 @@ function markUploaded(list) { const m = loadMap(); for (const x of m) if (list.s
 // Spots saved on this phone before signing in (or while offline): send them up once you're signed in.
 let uploading = false;
 async function uploadBacklog() {
-  if (!sb || !sbUser || uploading) return; uploading = true;
+  if (!TEAM_CALLS || !sb || !sbUser || uploading) return; uploading = true;
   try {
     const old = Date.now() - 18 * 3600e3;
     const todo = loadMap().filter(e => !e.up && e.store && e.store.length >= 3 && itemKey(e.item || "").length >= 2 && !(e.status === "out" && e.at < old)); // stale "out" marks don't matter any more
@@ -928,7 +932,7 @@ $("teamPwBtn").onclick = async () => {
 };
 $("teamOut").onclick = async () => { if (sb) await sb.auth.signOut(); };
 async function fetchTeam(key) {
-  if (!sb || !sbUser || !key) return;
+  if (!TEAM_CALLS || !sb || !sbUser || !key) return;
   const c = teamCache[key]; if (c && (c.loading || Date.now() - c.at < 120000)) return;
   teamCache[key] = { loading: true, rows: c ? c.rows : [], at: 0 };
   const { data, error } = await sb.rpc("spots_for_store", { p_store: key });
@@ -966,7 +970,7 @@ setInterval(() => { if (zoneNow) clueZone(zoneNow); }, 1000);
 // When an item loads, Find it looks there first: a saved aisle shows straight away, before camera matching or Ask AI.
 let savedFor = "";
 async function checkSaved() {
-  const n = nameVal(), k = storeKey(); if (!sb || !sbUser || !n || !k) return;
+  const n = nameVal(), k = storeKey(); if (!TEAM_CALLS || !sb || !sbUser || !n || !k) return;
   const tag = k + "|" + n; if (tag === savedFor) return; savedFor = tag;
   try {
     const { data, error } = await sb.rpc("shelfie_item_lookup", { p_store: k, p_name: n });
@@ -1495,7 +1499,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-20-two2"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-20-xcut1"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
