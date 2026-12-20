@@ -1099,6 +1099,12 @@ function ocrLite(ws) {
     .map(w => ({ t: String(w.text).trim().slice(0, 40), c: Math.round(w.conf ?? -1), b: [w.x0, w.y0, w.x1, w.y1].map(v => Math.round(v)) }));
 }
 // Shrink a frame to a JPEG of about 100-200 KB.
+// The photo store takes files up to PHOTO_MAX (300 KB until its limit is raised; then 2500000 here).
+const PHOTO_MAX = 300000;
+async function fullJpeg(src) { // the frame at its own size, best quality that fits
+  for (const qy of [0.9, 0.8, 0.7, 0.6]) { const b = await new Promise(res => src.toBlob(res, "image/jpeg", qy)); if (b && b.size <= PHOTO_MAX) return b; }
+  return null;
+}
 async function shrinkJpeg(src) {
   for (const side of [1280, 1024, 800]) {
     const k = Math.min(1, side / Math.max(src.width, src.height)), c = document.createElement("canvas");
@@ -1132,7 +1138,9 @@ function smallPhoto(src) { // a small copy kept on the phone until it can be sen
 }
 const urlBlob = u => { const b = atob(u.split(",")[1]), a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return new Blob([a], { type: "image/jpeg" }); };
 const photoPath = (id, day) => sbUser.id + "/" + day + "/" + id + ".jpg";
-async function sendPhoto(path, blob) { const { error } = await within(sb.storage.from("scan-photos").upload(path, blob, { contentType: "image/jpeg", upsert: false }), 20000);
+// Photo saves wait while an Ask AI photo is going up, so the answer gets the whole connection (Eric, Dec 20).
+const aiQuiet = async () => { for (let i = 0; i < 240 && aiBusy; i++) await new Promise(r => setTimeout(r, 500)); };
+async function sendPhoto(path, blob) { await aiQuiet(); const { error } = await within(sb.storage.from("scan-photos").upload(path, blob, { contentType: "image/jpeg", upsert: false }), blob.size > 400000 ? 90000 : 30000);
   if (error && !/exist|duplicate/i.test(error.message || "")) throw error; }
 async function logScan(r) {
   try {
@@ -1153,7 +1161,10 @@ async function logScan(r) {
     catch { row.photo_path = null; return keep("Saved on this phone for review. It goes up when there's signal."); }
     if (review) savedNote("Saved for review");
     if (r.photo) (async () => { // the photo follows; if it can't go now, a small copy waits on the phone
-      try { const blob = await within(shrinkJpeg(r.photo), 8000); if (!blob) throw 0; await sendPhoto(row.photo_path, blob); }
+      try { // the whole frame first, for reading again later; the smaller copy only if that one won't go
+        const full = r.full || r.photo; let sentFull = false;
+        try { const fb = await within(fullJpeg(full), 8000); if (fb) { await sendPhoto(row.photo_path, fb); sentFull = true; } } catch {}
+        if (!sentFull) { const blob = await within(shrinkJpeg(r.photo), 8000); if (!blob) throw 0; await sendPhoto(row.photo_path, blob); } }
       catch { const u = smallPhoto(r.photo); if (u) saveScanQ(loadScanQ().concat({ id, day, kind: "photo", path: row.photo_path, photo: u, at: Date.now() })); }
     })();
     return id;
@@ -1170,7 +1181,7 @@ async function markScan(scanP, verdict) {
 // Send what's waiting on this phone, oldest first. Stops at the first thing that can't go, and tries again later.
 let flushingScans = false;
 async function flushScans() {
-  if (!sb || !sbUser || flushingScans || !loadScanQ().length) return; flushingScans = true; let sent = 0;
+  if (!sb || !sbUser || flushingScans || aiBusy || !loadScanQ().length) return; flushingScans = true; let sent = 0;
   try {
     for (const e of loadScanQ()) {
       if (e.kind === "photo") { await sendPhoto(e.path, urlBlob(e.photo)); }
@@ -1341,6 +1352,7 @@ $("aiBtn").onclick = async () => {
   const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 1568 / Math.max(vw, vh));
   const c = document.createElement("canvas"); c.width = Math.round(vw * k); c.height = Math.round(vh * k);
   c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+  const full = document.createElement("canvas"); full.width = vw; full.height = vh; full.getContext("2d").drawImage(video, 0, 0, vw, vh); // saved afterwards, whole
   frozen.width = c.width; frozen.height = c.height; frozen.getContext("2d").drawImage(c, 0, 0); frozen.style.display = "block"; clearOverlay();
   setState("scan", "Asking AI", "Looking at this shelf for " + q(name) + "…");
   const t0 = Date.now();
@@ -1359,8 +1371,14 @@ $("aiBtn").onclick = async () => {
     const ask = (hasPic
       ? name.slice(0, 60) + ". White strip at left = the product. Find it in the shelf photo. Found if any part shows. Add \"box\":[l,t,r,b] in % of whole image."
       : name.slice(0, 80) + ". May be half hidden; check back rows. Found if any part shows. Add \"box\":[left,top,right,bottom] in % of photo.") + look;
-    const tPrep = performance.now(), jpeg = send.toDataURL("image/jpeg", 0.8), tEnc = performance.now();
-    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: ask, image: jpeg } });
+    // Ask AI gets a small copy so it goes up fast (about the size of the old saved photo); the whole frame is saved after.
+    let small = send; const sk2 = Math.min(1, 1280 / Math.max(send.width, send.height));
+    if (sk2 < 1) { small = document.createElement("canvas"); small.width = Math.round(send.width * sk2); small.height = Math.round(send.height * sk2); small.getContext("2d").drawImage(send, 0, 0, small.width, small.height); }
+    const tPrep = performance.now(); let jpeg = small.toDataURL("image/jpeg", 0.7);
+    if (jpeg.length > 200000) jpeg = small.toDataURL("image/jpeg", 0.55);
+    const tEnc = performance.now();
+    const slowT = setTimeout(() => { if (aiBusy && $("state").textContent === "Asking AI") $("detail").innerHTML += "<br><small>Slow connection, still sending…</small>"; }, 8000);
+    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: ask, image: jpeg } }); clearTimeout(slowT);
     const tBack = performance.now(), st = data && data.timing || null;
     const timing = { prep_ms: Math.round(tPrep - tTap), encode_ms: Math.round(tEnc - tPrep), call_ms: Math.round(tBack - tEnc),
       net_ms: st && st.server_ms != null ? Math.round(tBack - tEnc - st.server_ms) : null, sent_kb: Math.round(jpeg.length * 0.75 / 1024),
@@ -1400,7 +1418,7 @@ $("aiBtn").onclick = async () => {
         second_look: data.second_look || null, timing: { ...timing, total_ms: Math.round(tShown - tTap) } };
       const scanP = (async () => {
         let ocr = null; try { const d = await within(recognize(c, "11"), 6000); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
-        return logScan({ method: "ai", found: !!data.found, item: name, matched: ai.where, box: aiBox, photo: c, W: c.width, H: c.height, ai, local_best: lb, ocr });
+        return logScan({ method: "ai", found: !!data.found, item: name, matched: ai.where, box: aiBox, photo: c, full, W: c.width, H: c.height, ai, local_best: lb, ocr });
       })();
       if (data.found && !unsure) {
         // Save the spot with no questions: the shelf height comes from the AI's look at this photo
@@ -1477,7 +1495,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-19-tag1"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-20-two1"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
