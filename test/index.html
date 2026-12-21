@@ -1499,7 +1499,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-20-xcut1"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-21-next15"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -1944,7 +1944,7 @@ function found(snap, best, second, strong, code) {
 }
 // Found it: the next item on the order loads by itself a few seconds later ("Wrong item?" stops it).
 let nextTimer = 0;
-const NEXT_IN = 4;
+const NEXT_IN = 15; // Eric, Dec 21 call: keep the found box up longer (was 4)
 function nextLine() { const n = order.find(it => !it.status); return n ? "<br><small>Next: " + esc(n.name) + " in " + NEXT_IN + " s.</small>" : "<br><small>That's the whole order.</small>"; }
 function autoNext() { clearTimeout(nextTimer); if (order.some(it => !it.status)) nextTimer = setTimeout(() => { if (!$("resumeBtn").hidden && $("resumeBtn").textContent === "Next item") $("resumeBtn").click(); }, NEXT_IN * 1000); }
 const stopNext = () => clearTimeout(nextTimer);
