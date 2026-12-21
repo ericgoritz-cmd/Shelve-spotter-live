@@ -34,6 +34,12 @@ input[type=text], input[type=email], input[type=password] { width: 100%; font-si
 .btn[aria-pressed="true"] { background: var(--tag); border-color: var(--tag); color: var(--tag-ink); }
 .note { color: var(--muted); font-size: .9rem; margin: 0; }
 .done { opacity: .45; }
+/* Rerun: the same saved photo sent to Ask AI again; the blue box is the new answer. */
+.bx.re { border: 3px dashed #4aa8ff; }
+.rerun { border: 1.5px solid var(--line); border-radius: 10px; padding: 8px 10px; display: grid; gap: 6px; font-size: .9rem; }
+.rerun .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.rerun .cols div { background: #f3f5f4; border-radius: 8px; padding: 6px 8px; }
+.rerun label { font-weight: 400; display: flex; gap: 6px; align-items: center; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -140,6 +146,23 @@ async function load() {
   for (const r of data) $("list").appendChild(await card(r));
 }
 
+// Store-spot code from the order line, e.g. "Aisle 4 - Middle -R-Top Shelves ..." -> A4-R-T (aisle 4, right side, top shelf).
+// Only the review page's Rerun uses it, and only when the box is ticked.
+function spotCode(item, a) {
+  item = item || ""; a = a || {};
+  const m = /^\s*aisle\s*(\d+)\b(.*?)shel(?:f|ves)\b\s*/i.exec(item);
+  let aisle = "", side = "", lvl = "", clean = item;
+  if (m) {
+    aisle = m[1]; const rest = m[2].trim();
+    const sm = /(?:^|[^A-Za-z])([LR])(?:[^A-Za-z]|$)/.exec(rest) || /\b(left|right)\b/i.exec(rest); side = sm ? sm[1][0].toUpperCase() : "";
+    const lm = /(top|bottom|eye|middle)\W*$/i.exec(rest); lvl = lm ? lm[1][0].toUpperCase() : "";
+    clean = item.slice(m[0].length).trim() || item;
+  } else if (a.aisle) { aisle = String(a.aisle).replace(/\D/g, ""); side = a.side ? String(a.side)[0].toUpperCase() : ""; }
+  if (!aisle || !/^[LR]?$/.test(side)) return null;
+  const SIDE = { L: "left side", R: "right side" }, LV = { T: "top shelf", B: "bottom shelf", E: "eye level", M: "middle shelf" };
+  return { code: ["A" + aisle, side, lvl].filter(Boolean).join("-"), words: ["aisle " + aisle, SIDE[side], LV[lvl]].filter(Boolean).join(", "), clean };
+}
+
 // One scan: photo with the box, what happened, and your fix.
 async function card(r) {
   const el = document.createElement("section"); el.className = "card";
@@ -152,6 +175,9 @@ async function card(r) {
     <div class="ph">${url ? `<img alt="Scan photo">` : `<p class="note" style="color:#fff;padding:12px">No photo saved</p>`}</div>
     <p class="meta"><b class="item"></b><br>${what}${lb ? "<br>Before the AI, the phone's best guess was " + esc(lb.text) + " (" + Number(lb.score).toFixed(2) + ")" : ""}
       <br>${esc(r.store || "No store")} · ${new Date(r.created_at).toLocaleString()}${r.verdict ? " · shopper said <b>" + esc(r.verdict) + "</b>" : ""}</p>
+    ${url ? `<div class="rerun"><div class="row"><button class="btn rerunb" type="button">Rerun Ask AI (1 read)</button></div>
+      <label class="codel" hidden><input type="checkbox" class="codeb"> With store-spot code <b class="codev"></b></label>
+      <div class="cols" hidden><div class="was"></div><div class="now"></div></div><p class="note reout"></p></div>` : ""}
     <label>Correct item name (change it if the order name was wrong)</label>
     <input type="text" class="fixname">
     <div class="row"><button class="btn no wrongb" type="button">Wrong item</button><button class="btn rightb" type="button"${r.box ? "" : " hidden"}>Box is right</button><button class="btn ok savefix" type="button">Save the fix</button></div>
@@ -213,6 +239,44 @@ async function card(r) {
       : taught ? "Saved. Every phone now looks for " + taught + " on this item." : "Saved. No words could be read inside the box, so it's kept for training only.";
     el.classList.add("done"); counts();
   };
+  // Rerun: send this same saved photo and the scan's item text to Ask AI again, on your own sign-in (costs one of your reads).
+  // Nothing is saved. Left = what the phone got then, right = what Ask AI says now (blue box on the photo).
+  const rb = el.querySelector(".rerunb");
+  if (rb) {
+    const spot = spotCode(r.item, ai);
+    if (spot) { el.querySelector(".codel").hidden = false; el.querySelector(".codev").textContent = spot.code; }
+    const secsOf = t => t != null ? (t / 1000).toFixed(1) + " s" : "?";
+    const tm = ai.timing || {}, was = el.querySelector(".was"), now = el.querySelector(".now"), reout = el.querySelector(".reout");
+    was.innerHTML = "<b>Then</b> (" + esc(ai.model || "?") + ")<br>" + (r.method !== "ai" ? "Not an Ask AI find" : ai.found ? "Found: " + esc(ai.where || "") + (ai.confidence ? " (" + esc(ai.confidence) + ")" : "") : "Not found")
+      + "<br>Total " + (tm.total_ms != null ? secsOf(tm.total_ms) : ai.secs != null ? Number(ai.secs).toFixed(1) + " s" : "?") + " · server " + secsOf(tm.server && tm.server.server_ms);
+    rb.onclick = async () => {
+      if (!img || !img.naturalWidth) { reout.textContent = "The photo hasn't loaded yet."; return; }
+      rb.disabled = true; rb.textContent = "Asking…"; reout.textContent = "";
+      try {
+        const k = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight)), cv = document.createElement("canvas");
+        cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k); cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+        let jpeg = cv.toDataURL("image/jpeg", 0.7); if (jpeg.length > 200000) jpeg = cv.toDataURL("image/jpeg", 0.55);
+        const withCode = spot && el.querySelector(".codeb").checked;
+        const ask = (withCode ? spot.clean.slice(0, 80) + ". Store spot " + spot.code + " = " + spot.words + "." : r.item.slice(0, 80) + ".")
+          + " May be half hidden; check back rows. Found if any part shows. Add \"box\":[left,top,right,bottom] in % of photo.";
+        const t0 = performance.now();
+        const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: ask, image: jpeg } });
+        const total = performance.now() - t0;
+        let err = data && data.error; if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
+        el.querySelector(".cols").hidden = false;
+        if (err) { now.innerHTML = "<b>Now</b><br>Couldn't ask: " + esc(err); }
+        else {
+          now.innerHTML = "<b>Now</b> (" + esc(data.model || "?") + (withCode ? ", with code" : "") + ")<br>" + (data.found ? "Found: " + esc(data.where || "") + (data.confidence ? " (" + esc(data.confidence) + ")" : "") : "Not found" + (data.tip ? ". " + esc(data.tip) : ""))
+            + "<br>Total " + secsOf(total) + " · server " + secsOf(data.timing && data.timing.server_ms);
+          ph.querySelectorAll(".bx.re").forEach(x => x.remove());
+          const b = Array.isArray(data.box) && data.box.length === 4 ? data.box.map(Number) : null;
+          if (data.found && b && W) { const d = document.createElement("div"); d.className = "bx re"; place(d, [b[0] / 100 * W, b[1] / 100 * H, b[2] / 100 * W, b[3] / 100 * H]); ph.appendChild(d); }
+          reout.textContent = (data.reads_left != null ? data.reads_left + " reads left. " : "") + "Blue box = the new answer. Nothing was saved.";
+        }
+      } catch (e) { reout.textContent = "Couldn't rerun: " + (e && e.message || e); }
+      rb.disabled = false; rb.textContent = "Rerun Ask AI (1 read)";
+    };
+  }
   el.querySelector(".savefix").onclick = () => save("approved", true);
   el.querySelector(".rightb").onclick = () => { fixedBox = (r.box || []).slice(); save("approved", true); };
   el.querySelector(".wrongb").onclick = () => save("rejected", false);
