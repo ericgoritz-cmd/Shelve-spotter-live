@@ -48,6 +48,8 @@ input[type=file] { display: none; }
 @media (prefers-reduced-motion: no-preference) { .dot.scan { animation: pulse 1s infinite; } @keyframes pulse { 50% { opacity: .3; } } }
 .detail { font-size: .95rem; color: #d9e2de; margin: 0; }
 .detail q { color: var(--tag); font-weight: 700; }
+.storeask { display: flex; gap: 8px; margin-top: 8px; }
+.storeask .btn { flex: 1; }
 .ctrls { display: flex; gap: 8px; }
 .ctrls .btn { flex: 1; min-width: 0; padding: 8px 6px; line-height: 1.15; }
 .start { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; background: #0d1210; text-align: center; }
@@ -732,8 +734,29 @@ function chainHint(n) {
   return where ? "At " + $("store").value + ": " + where.charAt(0).toUpperCase() + where.slice(1) + "." : "";
 }
 try { $("store").value = localStorage.getItem("ss-store") || ""; $("branch").value = localStorage.getItem("ss-branch") || ""; } catch {}
-$("store").onchange = () => { try { localStorage.setItem("ss-store", $("store").value); } catch {} lastHintFor = null; };
-$("branch").oninput = () => { try { localStorage.setItem("ss-branch", $("branch").value); } catch {} lastHintFor = null; };
+$("store").onchange = () => { try { localStorage.setItem("ss-store", $("store").value); } catch {} storeStamp("you"); lastHintFor = null; };
+$("branch").oninput = () => { try { localStorage.setItem("ss-branch", $("branch").value); } catch {} storeStamp("you"); lastHintFor = null; };
+// Which store you're at (Eric, Dec 22 call: "let's make sure that we're in the correct store first"). The app sets it from where
+// you're standing and hands it over with every item. Find it asks only when it isn't sure: no store from the app, the app
+// couldn't tell (two stores side by side), or the store is more than 3 hours old. Ask AI waits until then, so nothing saves to the wrong store.
+const STORE_FRESH_MS = 3 * 36e5;
+function storeStamp(src) { try { localStorage.setItem("ss-store-at", String(Date.now())); localStorage.setItem("ss-store-src", src); } catch {} }
+function storeSure() {
+  let at = 0, src = ""; try { at = +localStorage.getItem("ss-store-at") || 0; src = localStorage.getItem("ss-store-src") || ""; } catch {}
+  return !!$("store").value && (src === "app" || src === "you") && Date.now() - at < STORE_FRESH_MS;
+}
+function askStore() {
+  const st = $("store").value, br = $("branch").value.trim(), here = st ? st.split(" / ")[0] + (br ? " " + br : "") : "";
+  setState("stop", "Which store are you at?", (here ? "Find it still has " + q(here) + " from earlier. " : "Find it doesn't know your store yet. ")
+    + "Ask AI waits so nothing saves to the wrong store.<span class=\"storeask\">"
+    + (here ? '<button class="btn tag" type="button" data-store="yes">Yes, ' + esc(here) + "</button>" : "")
+    + '<button class="btn" type="button" data-store="pick">' + (here ? "Another store" : "Pick the store") + "</button></span>");
+}
+$("detail").addEventListener("click", e => {
+  const b = e.target.closest("[data-store]"); if (!b) return;
+  if (b.dataset.store === "yes") { storeStamp("you"); $("aiBtn").click(); }
+  else { setMini(false); $("store").focus(); setState("", "Pick the store", "Choose the store at the top, then tap Ask AI again."); }
+});
 
 // ---------- Save spot ----------
 const ZONES = ["Front", "Middle aisle", "Back wall", "Side wall", "End cap", "Cooler", "Freezer", "By registers", "Behind counter"];
@@ -1279,7 +1302,7 @@ const savedKey = () => { const st = storeKey(), n = nameVal(); return st && n ? 
 async function savedCheck() {
   const k = savedKey(); if (!k || !sb || !sbUser || k in savedHas || Date.now() - savedAskAt < 2000) return;
   savedAskAt = Date.now(); savedHas[k] = null;
-  try { const { data, error } = await within(sb.functions.invoke("saved-find", { body: { mode: "check", store: storeKey(), item_key: itemKey(nameVal()) } }), 8000);
+  try { const { data, error } = await within(sb.functions.invoke("saved-find", { body: { mode: "check", store: storeKey(), item_key: itemKey(nameVal()), item: nameVal() } }), 8000);
     savedHas[k] = !error && !!(data && data.has); } catch { delete savedHas[k]; }
 }
 setInterval(savedCheck, 1000);
@@ -1287,7 +1310,7 @@ function savedWhen(t) { const d = new Date(t); return isNaN(d) ? "" : d.toLocale
 async function savedShow(name) {
   const k = savedKey();
   let data = null;
-  try { const r = await within(sb.functions.invoke("saved-find", { body: { mode: "use", store: storeKey(), item_key: itemKey(name) } }), 10000); data = r.data;
+  try { const r = await within(sb.functions.invoke("saved-find", { body: { mode: "use", store: storeKey(), item_key: itemKey(name), item: name } }), 10000); data = r.data;
     if (r.error) { try { data = await r.error.context.json(); } catch {} } } catch {}
   if (data && data.out_of_reads) { setState("stop", "Out of free AI reads", "You've used all your free reads. Scanning with the camera still works."); return "stop"; }
   if (!data || !data.has || !data.photo) { savedHas[k] = false; return "none"; }
@@ -1339,6 +1362,7 @@ $("aiBtn").onclick = async () => {
   if (!name) { setState("", "Add the item", "Type the item name first, then tap Ask AI."); return; }
   if (!sb) { setState("stop", "AI not ready", "Couldn't reach Supabase. Check your signal and reload."); return; }
   if (!sbUser) { setState("stop", "Sign in first", "Ask AI is for signed-in shoppers. Tap Save spot, then sign in at the bottom."); return; }
+  if (!storeSure()) { askStore(); return; }
   // A saved find for this item at this store comes first (unless the shopper just said it's not there).
   const sk = savedKey();
   if (sk && savedHas[sk] === true && savedSkip !== sk) {
@@ -1486,7 +1510,7 @@ $("undoBtn").onclick = async () => {
 $("resumeBtn").onclick = () => {
   stopNext();
   const goingOn = lastFind && $("resumeBtn").textContent === "Next item";
-  if (goingOn) { markScan(lastFind.scanP, "right"); if (lastFind.code) shareLearned(lastFind.scanP, lastFind.name, { code: lastFind.code }, "tag"); }
+  if (goingOn && !autoMove) { markScan(lastFind.scanP, "right"); if (lastFind.code) shareLearned(lastFind.scanP, lastFind.name, { code: lastFind.code }, "tag"); }
   // "Wrong item" stays a minute and a half after the next item loads, for the one just found.
   clearTimeout(prevTimer); prevFind = goingOn ? { ...lastFind, moved: true } : null;
   lastFind = null;
@@ -1499,7 +1523,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-21-next15"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-22-store1"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -1946,7 +1970,8 @@ function found(snap, best, second, strong, code) {
 let nextTimer = 0;
 const NEXT_IN = 15; // Eric, Dec 21 call: keep the found box up longer (was 4)
 function nextLine() { const n = order.find(it => !it.status); return n ? "<br><small>Next: " + esc(n.name) + " in " + NEXT_IN + " s.</small>" : "<br><small>That's the whole order.</small>"; }
-function autoNext() { clearTimeout(nextTimer); if (order.some(it => !it.status)) nextTimer = setTimeout(() => { if (!$("resumeBtn").hidden && $("resumeBtn").textContent === "Next item") $("resumeBtn").click(); }, NEXT_IN * 1000); }
+function autoNext() { clearTimeout(nextTimer); if (order.some(it => !it.status)) nextTimer = setTimeout(() => { if (!$("resumeBtn").hidden && $("resumeBtn").textContent === "Next item") { autoMove = true; $("resumeBtn").click(); autoMove = false; } }, NEXT_IN * 1000); }
+let autoMove = false; // the 15-second move on is not the shopper saying the find was right
 const stopNext = () => clearTimeout(nextTimer);
 // Shelfie hands over the rest of the walk with the first item, and reads back what was found.
 function reportFound(level) {
@@ -2166,6 +2191,7 @@ function storeFromShelfie(st) {
   const branch = (after || (chain === "Other" ? st.name : "") || town || "").trim().slice(0, 60);
   $("store").value = chain; $("branch").value = branch;
   try { localStorage.setItem("ss-store", chain); localStorage.setItem("ss-branch", branch); } catch {}
+  storeStamp(st.unsure ? "unsure" : "app"); // the app says when location couldn't tell two stores apart
   lastHintFor = null;
 }
 window.shelfieUseItem = it => { try {
