@@ -1415,10 +1415,24 @@ $("aiBtn").onclick = async () => {
     if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
     let aiBox = null, unsure = false;
+    // The brand box, when the AI saw the brand but not (surely) this exact item.
+    const bb = data && Array.isArray(data.brand_box) && data.brand_box.length === 4 ? data.brand_box.map(Number) : null;
+    const brandName = data && typeof data.brand === "string" ? data.brand.trim().slice(0, 30) : "";
+    const brandOk = !!(bb && brandName && bb.every(v => v >= 0 && v <= 100) && bb[2] > bb[0] && bb[3] > bb[1]);
+    const lowConf = !!(data && data.found && (String(data.confidence || "").toLowerCase() === "low" || typeClash(name, data.where || "")));
+    let brandOnly = false;
     // Free AI reads left on this account (counted on the server).
     const left = data && data.reads_left != null ? " · " + data.reads_left + " free AI read" + (data.reads_left === 1 ? "" : "s") + " left" : "";
     if (data && data.out_of_reads) setState("stop", "Out of free AI reads", "You've used all 50 of your free AI reads. Scanning with the camera still works.");
     else if (err) setState("stop", "AI couldn't help", esc(err));
+    else if (brandOk && (!data.found || lowConf)) {
+      // Brand box (Eric, Dec 22 call): it can't find the exact one, or isn't sure it's the exact one, but it sees the brand.
+      // All of that brand's products get one blue box. Nothing is saved as found, and it stays on the list.
+      unsure = !!data.found; brandOnly = true;
+      grab.width = c.width; grab.height = c.height;
+      const W = send.width, X = v => Math.max(0, v * W / 100 - strip);
+      if (X(bb[2]) > 0) drawBoxes(c, { box: [X(bb[0]), bb[1] * c.height / 100, Math.min(c.width, X(bb[2])), bb[3] * c.height / 100], color: "#4aa8ff" }, true, brandName.toUpperCase() + "'S HERE", 8);
+      setState("warn", brandName + "'s here, not sure which one", "The blue box has the " + esc(brandName) + " products. Check the labels for " + q(name) + ".<br><small>Answered in " + secs + "s" + left + "</small>"); }
     else if (data.found && (unsure = String(data.confidence || "").toLowerCase() === "low" || typeClash(name, data.where || ""))) {
       // The AI found something but isn't sure it's this item (or its own words name another kind): show where, save nothing, keep it on the list.
       const b = Array.isArray(data.box) && data.box.length === 4 ? data.box.map(Number) : null;
@@ -1443,10 +1457,12 @@ $("aiBtn").onclick = async () => {
       const lb = lastLocal && lastLocal.name === name && Date.now() - lastLocal.at < 120e3 ? { score: lastLocal.score, text: lastLocal.text } : null;
       const ai = { found: !!data.found, where: String(data.where || "").slice(0, 120), shelf: data.shelf || null, confidence: data.confidence || null,
         tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic, stop: data.stop || null, partial: !!data.partial, reads_left: data.reads_left ?? null, unsure: !!unsure,
-        second_look: data.second_look || null, timing: { ...timing, total_ms: Math.round(tShown - tTap) } };
+        second_look: data.second_look || null, timing: { ...timing, total_ms: Math.round(tShown - tTap) },
+        brand: brandName || null, brand_box: bb, brand_only: brandOnly };
       const scanP = (async () => {
         let ocr = null; try { const d = await within(recognize(c, "11"), 6000); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
-        return logScan({ method: "ai", found: !!data.found, item: name, matched: ai.where, box: aiBox, photo: c, full, W: c.width, H: c.height, ai, local_best: lb, ocr });
+        // A brand box is not a find: saved as not found, with no item box, so "Found here before" never brings it back.
+        return logScan({ method: "ai", found: !!data.found && !brandOnly, item: name, matched: ai.where, box: brandOnly ? null : aiBox, photo: c, full, W: c.width, H: c.height, ai, local_best: lb, ocr });
       })();
       if (data.found && !unsure) {
         // Save the spot with no questions: the shelf height comes from the AI's look at this photo
@@ -1523,7 +1539,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-22-store1"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-22-brand1"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
