@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Egor Werks LLC</title>
+<meta name="description" content="Egor Werks LLC is a small Arizona company that builds 42 Shelves, an app that helps you find grocery items on the shelf.">
+<meta property="og:title" content="Egor Werks LLC">
+<meta property="og:type" content="website">
+<style>
+  :root { --bg:#f9faf5; --ink:#17201d; --muted:#5d6b66; --line:#d9ded6; --go:#1f9d5c; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:40px 20px; }
+  h1 { font-size:2rem; margin:0 0 4px; letter-spacing:.5px; }
+  .tag { margin:0 0 28px; color:var(--muted); }
+  .card { background:#fff; border:1.5px solid var(--line); border-radius:16px; padding:22px 20px; margin-bottom:18px; }
+  .card h2 { font-size:1.15rem; margin:0 0 8px; }
+  .card p { margin:0 0 10px; }
+  .card p:last-child { margin-bottom:0; }
+  .app { display:flex; gap:16px; align-items:center; }
+  .app img { width:72px; height:72px; border-radius:16px; flex:none; }
+  a { color:var(--go); font-weight:600; }
+  footer { margin-top:24px; font-size:.85rem; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Egor Werks LLC</h1>
+  <p class="tag">A small Arizona company that builds practical apps.</p>
+
+  <section class="card">
+    <h2>About us</h2>
+    <p>Egor Werks builds simple tools that save people time in everyday life.</p>
+  </section>
+
+  <section class="card">
+    <h2>Our app</h2>
+    <div class="app">
+      <img src="42-shelves-icon.png" alt="42 Shelves icon">
+      <p><b>42 Shelves</b> helps you find grocery items on the shelf. It's in testing on Android now. <a href="../42shelves/">Learn more and sign up</a></p>
+    </div>
+  </section>
+
+  <section class="card" id="contact">
+    <h2>Contact</h2>
+    <!-- CONTACT: swap the line below for the real email once it exists, e.g.
+         <p><a href="mailto:hello@egorwerks.com">hello@egorwerks.com</a></p> -->
+    <p>Our email address is coming soon.</p>
+  </section>
+
+  <footer>&copy; 2026 Egor Werks LLC</footer>
+</main>
+</body>
+</html>
