@@ -163,9 +163,21 @@ function spotCode(item, a) {
   return { code: ["A" + aisle, side, lvl].filter(Boolean).join("-"), words: ["aisle " + aisle, SIDE[side], LV[lvl]].filter(Boolean).join(", "), clean };
 }
 
+// Directions from a box on the shelf photo: the order's aisle and side, then which shelf (top, middle or bottom third of the photo)
+// and where along it. e.g. "Aisle 5, left side, middle shelf, on the left".
+function directionsFor(b, W, H, spot) {
+  if (!b || b.length !== 4 || !W || !H) return "";
+  const cx = (b[0] + b[2]) / 2 / W, cy = (b[1] + b[3]) / 2 / H;
+  const shelf = cy < 1 / 3 ? "top shelf" : cy < 2 / 3 ? "middle shelf" : "bottom shelf";
+  const along = cx < 1 / 3 ? "on the left" : cx < 2 / 3 ? "in the middle" : "on the right";
+  const head = spot ? spot.words.replace(/, (top|bottom|middle) shelf$|, eye level$/, "") : "";
+  const t = [head && head.charAt(0).toUpperCase() + head.slice(1), shelf, along].filter(Boolean).join(", ");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
 // One scan: photo with the box, what happened, and your fix.
 async function card(r) {
-  const el = document.createElement("section"); el.className = "card";
+  const el = document.createElement("section"); el.className = "card"; const W0 = r.frame_w;
   let url = "";
   if (r.photo_path) { const { data } = await sb.storage.from("scan-photos").createSignedUrl(r.photo_path, 3600); url = data ? data.signedUrl : ""; }
   const ai = r.ai || {}, lb = r.local_best;
@@ -178,6 +190,7 @@ async function card(r) {
     ${url ? `<div class="rerun"><div class="row"><button class="btn rerunb" type="button">Rerun Ask AI (1 read)</button></div>
       <label class="codel" hidden><input type="checkbox" class="codeb"> With store-spot code <b class="codev"></b></label>
       <div class="cols" hidden><div class="was"></div><div class="now"></div></div><p class="note reout"></p></div>` : ""}
+    <p class="meta dirline"${W0 ? "" : " hidden"}><b>Directions:</b> <span class="dir"></span></p>
     <label>Correct item name (change it if the order name was wrong)</label>
     <input type="text" class="fixname">
     <div class="row"><button class="btn no wrongb" type="button">Wrong item</button><button class="btn rightb" type="button"${r.box ? "" : " hidden"}>Box is right</button><button class="btn ok savefix" type="button">Save the fix</button></div>
@@ -192,9 +205,16 @@ async function card(r) {
   const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const place = (d, b) => Object.assign(d.style, { left: b[0] / W * 100 + "%", top: b[1] / H * 100 + "%", width: (b[2] - b[0]) / W * 100 + "%", height: (b[3] - b[1]) / H * 100 + "%" });
   let fixEl = null;
+  // Directions (Eric, Dec 23 call: "It should automatically redo it"): rewritten from where the green box sits, as you move it,
+  // and saved with the fix. Aisle and side come from the order line; the shelf and the spot along it from the box.
+  const spotOrder = spotCode(r.item, ai), dirEl = el.querySelector(".dir");
+  let dirText = r.fixed_where || "";
+  const showDir = () => { if (!dirEl) return;
+    if (moved || !dirText) dirText = directionsFor(fixedBox, W, H, spotOrder);
+    dirEl.textContent = dirText || (ai.where ? String(ai.where) : "Move the box onto the item"); };
   const draw = () => { ph.querySelectorAll(".bx").forEach(x => x.remove()); if (!W) return;
     if (r.box) { const d = document.createElement("div"); d.className = "bx"; place(d, r.box); ph.appendChild(d); }
-    if (fixedBox.length === 4) { fixEl = document.createElement("div"); fixEl.className = "bx fix"; fixEl.innerHTML = '<div class="hd"></div>'; place(fixEl, fixedBox); ph.appendChild(fixEl); hook(); } };
+    if (fixedBox.length === 4) { fixEl = document.createElement("div"); fixEl.className = "bx fix"; fixEl.innerHTML = '<div class="hd"></div>'; place(fixEl, fixedBox); ph.appendChild(fixEl); hook(); } showDir(); };
   // Drag the box to move it; drag the round corner to resize. Tap anywhere else on the photo to move the box there.
   const toFrame = e => { const rc = img.getBoundingClientRect(); return [(e.clientX - rc.left) / rc.width * W, (e.clientY - rc.top) / rc.height * H]; };
   function hook() {
@@ -204,7 +224,7 @@ async function card(r) {
       const mv = ev => { const p = toFrame(ev), dx = p[0] - p0[0], dy = p[1] - p0[1];
         if (resize) fixedBox = [b0[0], b0[1], cl(b0[2] + dx, b0[0] + 8, W), cl(b0[3] + dy, b0[1] + 8, H)];
         else { const bw = b0[2] - b0[0], bh = b0[3] - b0[1], x = cl(b0[0] + dx, 0, W - bw), y = cl(b0[1] + dy, 0, H - bh); fixedBox = [x, y, x + bw, y + bh]; }
-        moved = true; place(fixEl, fixedBox); };
+        moved = true; place(fixEl, fixedBox); showDir(); };
       const up = () => { fixEl.removeEventListener("pointermove", mv); fixEl.removeEventListener("pointerup", up); fixEl.removeEventListener("pointercancel", up);
         fixedBox = fixedBox.map(Math.round); out.textContent = moved ? "Box moved. Tap Save the fix." : ""; };
       fixEl.addEventListener("pointermove", mv); fixEl.addEventListener("pointerup", up); fixEl.addEventListener("pointercancel", up);
@@ -224,6 +244,10 @@ async function card(r) {
     const { error } = await sb.rpc("review_scan", { p_id: r.id, p_review: review, p_fixed_item: name !== r.item ? name : null,
       p_fixed_box: found ? box : null, p_fixed_found: found });
     if (error) { out.textContent = "Couldn't save: " + error.message; return; }
+    // The directions go with the fix (none for a wrong item).
+    let dirNote = "";
+    if (found && box) { showDir(); const d = await sb.rpc("review_scan_where", { p_id: r.id, p_where: dirText || null });
+      if (d.error) dirNote = " The directions line couldn't be saved yet."; }
     let taught = "";
     if (found && box) {
       out.textContent = "Saved. Reading the words inside the box…";
@@ -235,8 +259,8 @@ async function card(r) {
         if (!e2) taught = label;
       }
     }
-    out.textContent = !found ? "Marked wrong. Nothing it taught is used any more."
-      : taught ? "Saved. Every phone now looks for " + taught + " on this item." : "Saved. No words could be read inside the box, so it's kept for training only.";
+    out.textContent = (!found ? "Marked wrong. Nothing it taught is used any more."
+      : taught ? "Saved. Every phone now looks for " + taught + " on this item." : "Saved. No words could be read inside the box, so it's kept for training only.") + dirNote;
     el.classList.add("done"); counts();
   };
   // Rerun: send this same saved photo and the scan's item text to Ask AI again, on your own sign-in (costs one of your reads).
@@ -278,7 +302,8 @@ async function card(r) {
     };
   }
   el.querySelector(".savefix").onclick = () => save("approved", true);
-  el.querySelector(".rightb").onclick = () => { fixedBox = (r.box || []).slice(); save("approved", true); };
+  // Box is right: saves the fix too. If you moved the green box, your box and its directions are saved; if not, the phone's box is.
+  el.querySelector(".rightb").onclick = () => { if (!moved) fixedBox = (r.box || []).slice(); save("approved", true); };
   el.querySelector(".wrongb").onclick = () => save("rejected", false);
   return el;
 }
