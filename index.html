@@ -1035,10 +1035,31 @@ try { $("itemName").value = cleanName(localStorage.getItem("ss-item") || ""); } 
 $("itemName").addEventListener("input", () => { try { localStorage.setItem("ss-item", nameVal()); } catch {} });
 
 // ---------- Camera ----------
+// Camera size (Eric, Dec 24 call: "Okay, bump that up."): ask for 4K video (about 8 MP) so the saved shelf photo is sharp
+// enough to read small label words like "No Sugar Added". Ask AI still gets the same small copy, so its speed and cost don't change.
+// If 4K won't open, or the preview can't keep up (under 12 frames a second), it drops back to HD on this phone and remembers that.
+const CAM_HD_KEY = "ss-cam-hd";
+let camFps = null;
+const camHD = () => { try { return localStorage.getItem(CAM_HD_KEY) === "1"; } catch { return false; } };
+const camAsk = hd => ({ audio: false, video: { facingMode: { ideal: "environment" },
+  ...(hd ? { width: { ideal: 1920 }, height: { ideal: 1080 } } : { width: { ideal: 3840 }, height: { ideal: 2160 } }) } });
+async function openCamera() {
+  if (camHD()) return navigator.mediaDevices.getUserMedia(camAsk(true));
+  try { return await navigator.mediaDevices.getUserMedia(camAsk(false)); }
+  catch { return navigator.mediaDevices.getUserMedia(camAsk(true)); }
+}
+async function checkSmooth() {
+  if (camHD() || !video.requestVideoFrameCallback || video.videoWidth * video.videoHeight <= 2.2e6) return;
+  await new Promise(r => setTimeout(r, 1500)); // let it settle first
+  let n = 0; const t0 = performance.now();
+  await new Promise(res => { const tick = () => { n++; if (performance.now() - t0 < 2000) video.requestVideoFrameCallback(tick); else res(); };
+    video.requestVideoFrameCallback(tick); setTimeout(res, 3000); });
+  camFps = Math.round(n / ((performance.now() - t0) / 1000));
+  if (camFps < 12) { try { localStorage.setItem(CAM_HD_KEY, "1"); } catch {} camRestartAt = 0; restartCamera(); }
+}
 $("startBtn").onclick = async () => {
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false,
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    stream = await openCamera();
     video.srcObject = stream; await video.play();
     track = stream.getVideoTracks()[0];
     try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.torch) $("torchBtn").hidden = false;
@@ -1046,7 +1067,7 @@ $("startBtn").onclick = async () => {
     try { if (track.getCapabilities && track.getCapabilities().focusMode?.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
     $("start").hidden = true; $("pauseBtn").hidden = false; $("aiBtn").hidden = false;
     try { wake = await navigator.wakeLock?.request("screen"); } catch {}
-    running = true; loop();
+    running = true; loop(); checkSmooth();
   } catch (e) {
     $("startNote").textContent = "Couldn't open the camera. Allow camera access for this site in Chrome, then tap Start again.";
   }
@@ -1071,8 +1092,7 @@ async function restartCamera() {
   camRestarting = true; camRestartAt = Date.now();
   try {
     try { if (stream) stream.getTracks().forEach(t => t.stop()); } catch {}
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false,
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    stream = await openCamera();
     video.srcObject = stream; await video.play();
     track = stream.getVideoTracks()[0];
     try { if (track.getCapabilities && track.getCapabilities().focusMode?.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
@@ -1128,8 +1148,8 @@ function ocrLite(ws) {
 // Shrink a frame to a JPEG of about 100-200 KB.
 // The photo store takes files up to PHOTO_MAX (300 KB until its limit is raised; then 2500000 here).
 const PHOTO_MAX = 2500000;
-async function fullJpeg(src) { // the frame at its own size, best quality that fits
-  for (const qy of [0.9, 0.8, 0.7, 0.6]) { const b = await new Promise(res => src.toBlob(res, "image/jpeg", qy)); if (b && b.size <= PHOTO_MAX) return b; }
+async function fullJpeg(src) { // the frame at its own size, best quality that fits (4K frames may need 0.5)
+  for (const qy of [0.9, 0.8, 0.7, 0.6, 0.5]) { const b = await new Promise(res => src.toBlob(res, "image/jpeg", qy)); if (b && b.size <= PHOTO_MAX) return b; }
   return null;
 }
 async function shrinkJpeg(src) {
@@ -1410,7 +1430,7 @@ $("aiBtn").onclick = async () => {
     const tBack = performance.now(), st = data && data.timing || null;
     const timing = { prep_ms: Math.round(tPrep - tTap), encode_ms: Math.round(tEnc - tPrep), call_ms: Math.round(tBack - tEnc),
       net_ms: st && st.server_ms != null ? Math.round(tBack - tEnc - st.server_ms) : null, sent_kb: Math.round(jpeg.length * 0.75 / 1024),
-      cam: [vw, vh], sent: [send.width, send.height], strip: !!hasPic, server: st };
+      cam: [vw, vh], cam_fps: camFps, cam_hd: camHD(), sent: [send.width, send.height], strip: !!hasPic, server: st };
     let err = data && data.error;
     if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
@@ -1539,7 +1559,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-22-brand1"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-24-cam4k"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
