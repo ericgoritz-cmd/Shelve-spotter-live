@@ -36,6 +36,8 @@ input[type=text], input[type=email], input[type=password] { width: 100%; font-si
 .done { opacity: .45; }
 /* Rerun: the same saved photo sent to Ask AI again; the blue box is the new answer. */
 .bx.re { border: 3px dashed #4aa8ff; }
+.bx.pick { border: 3px dashed #ff9f1c; }
+.bx.pick span { position: absolute; top: -1.4em; left: 0; background: #ff9f1c; color: #000; font: 700 .8rem system-ui; padding: 0 4px; border-radius: 4px; }
 .rerun { border: 1.5px solid var(--line); border-radius: 10px; padding: 8px 10px; display: grid; gap: 6px; font-size: .9rem; }
 .rerun .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .rerun .cols div { background: #f3f5f4; border-radius: 8px; padding: 6px 8px; }
@@ -189,7 +191,7 @@ async function card(r) {
     <div class="ph">${url ? `<img alt="Scan photo">` : `<p class="note" style="color:#fff;padding:12px">No photo saved</p>`}</div>
     <p class="meta"><b class="item"></b><br>${what}${lb ? "<br>Before the AI, the phone's best guess was " + esc(lb.text) + " (" + Number(lb.score).toFixed(2) + ")" : ""}
       <br>${esc(r.store || "No store")} · ${new Date(r.created_at).toLocaleString()}${r.verdict ? " · shopper said <b>" + esc(r.verdict) + "</b>" : ""}</p>
-    ${url ? `<div class="rerun"><div class="row"><button class="btn rerunb" type="button">Rerun Ask AI (1 read)</button></div>
+    ${url ? `<div class="rerun"><div class="row"><button class="btn rerunb" type="button">Rerun Ask AI (1 read)</button><button class="btn wcb" type="button">Word check (1 read)</button></div>
       <label class="codel" hidden><input type="checkbox" class="codeb"> With store-spot code <b class="codev"></b></label>
       <div class="cols" hidden><div class="was"></div><div class="now"></div></div><p class="note reout"></p></div>` : ""}
     <p class="meta dirline"${W0 ? "" : " hidden"}><b>Directions:</b> <span class="dir"></span></p>
@@ -278,33 +280,61 @@ async function card(r) {
     const tm = ai.timing || {}, was = el.querySelector(".was"), now = el.querySelector(".now"), reout = el.querySelector(".reout");
     was.innerHTML = "<b>Then</b> (" + esc(ai.model || "?") + ")<br>" + (r.method !== "ai" ? "Not an Ask AI find" : ai.found ? "Found: " + esc(ai.where || "") + (ai.confidence ? " (" + esc(ai.confidence) + ")" : "") : "Not found")
       + "<br>Total " + (tm.total_ms != null ? secsOf(tm.total_ms) : ai.secs != null ? Number(ai.secs).toFixed(1) + " s" : "?") + " · server " + secsOf(tm.server && tm.server.server_ms);
-    rb.onclick = async () => {
+    // Word check (Eric, Dec 24 call): same rerun, plus the check that the order's label words (like "No Sugar Added")
+    // are really printed on the jar it boxed. If not, it looks at the other jars; if none has them, orange boxes show the two closest.
+    const wcb = el.querySelector(".wcb");
+    const rerun = async (wordCheck) => {
+      const btn = wordCheck ? wcb : rb, label = btn.textContent;
       if (!img || !img.naturalWidth) { reout.textContent = "The photo hasn't loaded yet."; return; }
-      rb.disabled = true; rb.textContent = "Asking…"; reout.textContent = "";
+      rb.disabled = wcb.disabled = true; btn.textContent = "Asking…"; reout.textContent = "";
       try {
         const k = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight)), cv = document.createElement("canvas");
         cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k); cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
         let jpeg = cv.toDataURL("image/jpeg", 0.7); if (jpeg.length > 200000) jpeg = cv.toDataURL("image/jpeg", 0.55);
         const withCode = spot && el.querySelector(".codeb").checked;
-        const ask = (withCode ? spot.clean.slice(0, 80) + ". Store spot " + spot.code + " = " + spot.words + "." : r.item.slice(0, 80) + ".")
+        const ask = wordCheck ? (spot ? spot.clean : r.item).slice(0, 200)
+          : (withCode ? spot.clean.slice(0, 80) + ". Store spot " + spot.code + " = " + spot.words + "." : r.item.slice(0, 80) + ".")
           + " May be half hidden; check back rows. Found if any part shows. Add \"box\":[left,top,right,bottom] in % of photo.";
         const t0 = performance.now();
-        const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: ask, image: jpeg } });
+        const { data, error } = await sb.functions.invoke("shelf-ai", { body: wordCheck ? { item: ask, image: jpeg, word_check: true } : { item: ask, image: jpeg } });
         const total = performance.now() - t0;
         let err = data && data.error; if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
         el.querySelector(".cols").hidden = false;
         if (err) { now.innerHTML = "<b>Now</b><br>Couldn't ask: " + esc(err); }
         else {
-          now.innerHTML = "<b>Now</b> (" + esc(data.model || "?") + (withCode ? ", with code" : "") + ")<br>" + (data.found ? "Found: " + esc(data.where || "") + (data.confidence ? " (" + esc(data.confidence) + ")" : "") : "Not found" + (data.tip ? ". " + esc(data.tip) : ""))
+          now.innerHTML = "<b>Now</b> (" + esc(data.model || "?") + (wordCheck ? ", word check" : withCode ? ", with code" : "") + ")<br>" + (data.found ? "Found: " + esc(data.where || "") + (data.confidence ? " (" + esc(data.confidence) + ")" : "") : "Not found" + (data.tip ? ". " + esc(data.tip) : ""))
             + "<br>Total " + secsOf(total) + " · server " + secsOf(data.timing && data.timing.server_ms);
-          ph.querySelectorAll(".bx.re").forEach(x => x.remove());
+          ph.querySelectorAll(".bx.re, .bx.pick").forEach(x => x.remove());
           const b = Array.isArray(data.box) && data.box.length === 4 ? data.box.map(Number) : null;
-          if (data.found && b && W) { const d = document.createElement("div"); d.className = "bx re"; place(d, [b[0] / 100 * W, b[1] / 100 * H, b[2] / 100 * W, b[3] / 100 * H]); ph.appendChild(d); }
-          reout.textContent = (data.reads_left != null ? data.reads_left + " reads left. " : "") + "Blue box = the new answer. Nothing was saved.";
+          const px = q => [q[0] / 100 * W, q[1] / 100 * H, q[2] / 100 * W, q[3] / 100 * H];
+          if (data.found && b && W) { const d = document.createElement("div"); d.className = "bx re"; place(d, px(b)); ph.appendChild(d); }
+          let wcLine = "";
+          const wc = data.word_check;
+          if (wordCheck && wc) {
+            const RES = { pass: "the words are on the jar it boxed", moved: "the first jar didn't have the words, so it moved to one that does",
+              found: "it found a jar with the words on a closer look", pick: "no jar showed the words; orange boxes are the two closest",
+              none: "no jar of that brand showed the words", skipped: "this name has no label words to check", error: "the check broke" };
+            const fr = wc.first && wc.first.read != null ? " First jar's label read: \u201c" + wc.first.read + "\u201d." : "";
+            wcLine = " Word check" + (wc.want && wc.want.length ? " for \u201c" + wc.want.join(", ") + "\u201d" : "") + ": " + (RES[wc.result] || wc.result) + "." + fr
+              + (data.cost != null ? " Cost about $" + Number(data.cost).toFixed(3) + "." : "");
+            (Array.isArray(data.choices) ? data.choices : []).forEach((c, i) => { if (!Array.isArray(c.box) || !W) return;
+              const d = document.createElement("div"); d.className = "bx pick"; place(d, px(c.box.map(Number))); d.innerHTML = "<span>" + (i + 1) + "</span>"; ph.appendChild(d); });
+          }
+          // Same spot as then? Compares the new box with the phone's box from that day (red dashes).
+          let same = "";
+          if (data.found && b && W && Array.isArray(r.box) && r.box.length === 4) {
+            const a = px(b), o = r.box.map(Number), ix = Math.max(0, Math.min(a[2], o[2]) - Math.max(a[0], o[0])), iy = Math.max(0, Math.min(a[3], o[3]) - Math.max(a[1], o[1]));
+            const inter = ix * iy, uni = (a[2] - a[0]) * (a[3] - a[1]) + (o[2] - o[0]) * (o[3] - o[1]) - inter, cx = (a[0] + a[2]) / 2, cy = (a[1] + a[3]) / 2;
+            const inside = cx >= o[0] && cx <= o[2] && cy >= o[1] && cy <= o[3];
+            same = (inter / uni > 0.3 || inside) ? " Same spot as the red box from that day." : " Not the same spot as the red box from that day.";
+          }
+          reout.textContent = (data.reads_left != null ? data.reads_left + " reads left. " : "") + "Blue box = the new answer." + same + wcLine + " Nothing was saved.";
         }
       } catch (e) { reout.textContent = "Couldn't rerun: " + (e && e.message || e); }
-      rb.disabled = false; rb.textContent = "Rerun Ask AI (1 read)";
+      rb.disabled = wcb.disabled = false; btn.textContent = label;
     };
+    rb.onclick = () => rerun(false);
+    wcb.onclick = () => rerun(true);
   }
   el.querySelector(".savefix").onclick = () => save("approved", true);
   // Box is right: saves the fix too. If you moved the green box, your box and its directions are saved; if not, the phone's box is.
