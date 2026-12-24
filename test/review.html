@@ -53,6 +53,7 @@ input[type=text], input[type=email], input[type=password] { width: 100%; font-si
     <button class="tab" data-q="wrong" aria-pressed="false">Shopper said wrong</button>
     <button class="tab" data-q="approved" aria-pressed="false">Fixed</button>
     <button class="tab" data-q="rejected" aria-pressed="false">Wrong</button>
+    <button class="tab" data-q="removed" aria-pressed="false">Removed</button>
   </div>
 </header>
 <main id="main">
@@ -128,6 +129,7 @@ document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
 async function counts() {
   const { data } = await sb.rpc("review_counts"); const n = {}; (data || []).forEach(r => n[r.review] = r.n);
   const t = document.querySelector('[data-q="finds"]'); if (t) t.textContent = "All finds" + (n.pending || n.none ? " (" + ((n.pending || 0) + (n.none || 0)) + ")" : "");
+  const rm = document.querySelector('[data-q="removed"]'); if (rm) rm.textContent = "Removed" + (n.removed ? " (" + n.removed + ")" : "");
 }
 async function load() {
   $("list").innerHTML = ""; $("status").textContent = "Loading…"; counts();
@@ -141,7 +143,7 @@ async function load() {
   if (queue === "close") data = data.filter(isClose);
   // Misses: the AI didn't see the item. If it's in the photo after all, put the box on it and save.
   if (queue === "misses") data = data.filter(r => r.found === false && !isClose(r));
-  $("status").textContent = data.length ? (queue === "misses" ? "If the item is in the photo, drag the green box onto it and Save the fix. If it isn't there, mark it Wrong item."
+  $("status").textContent = data.length ? (queue === "removed" ? "Removed finds are hidden from All finds and from Found here before. Tap Bring back to put one back." : queue === "misses" ? "If the item is in the photo, drag the green box onto it and Save the fix. If it isn't there, mark it Wrong item."
     : "Drag the green box onto the right item, then Save the fix. Or mark it Wrong item.") : open ? "Nothing waiting. Nice." : "Nothing here yet.";
   for (const r of data) $("list").appendChild(await card(r));
 }
@@ -194,6 +196,9 @@ async function card(r) {
     <label>Correct item name (change it if the order name was wrong)</label>
     <input type="text" class="fixname">
     <div class="row"><button class="btn no wrongb" type="button">Wrong item</button><button class="btn rightb" type="button"${r.box ? "" : " hidden"}>Box is right</button><button class="btn ok savefix" type="button">Save the fix</button></div>
+    <div class="row remrow"><button class="btn remb" type="button">${queue === "removed" ? "Bring back" : "Remove"}</button></div>
+    <div class="row remask" hidden><span class="note" style="flex:1 1 100%">Remove this find? It drops out of All finds and Found here before. You can bring it back from Removed.</span>
+      <button class="btn no remyes" type="button">Yes, remove</button><button class="btn remno" type="button">Keep it</button></div>
     <p class="note out"></p>`;
   el.querySelector(".item").textContent = r.item;
   el.querySelector(".fixname").value = r.fixed_item || r.item;
@@ -305,6 +310,20 @@ async function card(r) {
   // Box is right: saves the fix too. If you moved the green box, your box and its directions are saved; if not, the phone's box is.
   el.querySelector(".rightb").onclick = () => { if (!moved) fixedBox = (r.box || []).slice(); save("approved", true); };
   el.querySelector(".wrongb").onclick = () => save("rejected", false);
+  // Remove (Eric, Dec 24 call: "Yeah, go ahead and build it"): asks first, then hides the find (never deletes it).
+  // It drops out of All finds and Found here before and goes to the Removed tab, where Bring back undoes it.
+  const remb = el.querySelector(".remb"), remask = el.querySelector(".remask");
+  const setRemoved = async on => {
+    out.textContent = on ? "Removing…" : "Bringing it back…";
+    const { error } = await sb.rpc("review_remove", { p_id: r.id, p_remove: on });
+    if (error) { out.textContent = "Couldn't " + (on ? "remove" : "bring it back") + ": " + error.message; return; }
+    remask.hidden = true; el.querySelector(".remrow").hidden = true;
+    out.textContent = on ? "Removed. It's in the Removed tab if you want it back." : "Brought back. It's in its tab again.";
+    el.classList.add("done"); counts();
+  };
+  remb.onclick = () => { if (queue === "removed") setRemoved(false); else { remask.hidden = false; remb.hidden = true; } };
+  el.querySelector(".remyes").onclick = () => setRemoved(true);
+  el.querySelector(".remno").onclick = () => { remask.hidden = true; remb.hidden = false; };
   return el;
 }
 start();
