@@ -1382,10 +1382,11 @@ $("aiBtn").onclick = async () => {
   if (!name) { setState("", "Add the item", "Type the item name first, then tap Ask AI."); return; }
   if (!sb) { setState("stop", "AI not ready", "Couldn't reach Supabase. Check your signal and reload."); return; }
   if (!sbUser) { setState("stop", "Sign in first", "Ask AI is for signed-in shoppers. Tap Save spot, then sign in at the bottom."); return; }
-  if (!storeSure()) { askStore(); return; }
+  // Eric's try copy (Dec 24): a find also runs off a home shelf with no store picked; it just saves nothing then.
+  const atStore = storeSure();
   // A saved find for this item at this store comes first (unless the shopper just said it's not there).
   const sk = savedKey();
-  if (sk && savedHas[sk] === true && savedSkip !== sk) {
+  if (atStore && sk && savedHas[sk] === true && savedSkip !== sk) {
     aiBusy = true; paused = true; $("aiBtn").textContent = "Checking…";
     setState("scan", "Checking saved finds", "This item was found here before. Loading that shelf photo…");
     const how = await savedShow(name);
@@ -1406,7 +1407,7 @@ $("aiBtn").onclick = async () => {
   const t0 = Date.now();
   try {
     // Put the order's product picture in a strip on the left, so the AI can match colours and shape, not just words.
-    const pi = $("bigImg"), hasPic = !$("pic").hidden && pi.complete && pi.naturalWidth > 0;
+    const pi = $("bigImg"), hasPic = false; // the Kroger picture now goes to the AI on its own (Dec 24), so no strip
     let send = c, strip = 0;
     if (hasPic) {
       strip = Math.round(c.width * 0.22);
@@ -1420,55 +1421,46 @@ $("aiBtn").onclick = async () => {
       ? name.slice(0, 60) + ". White strip at left = the product. Find it in the shelf photo. Found if any part shows. Add \"box\":[l,t,r,b] in % of whole image."
       : name.slice(0, 80) + ". May be half hidden; check back rows. Found if any part shows. Add \"box\":[left,top,right,bottom] in % of photo.") + look;
     // Ask AI gets a small copy so it goes up fast (about the size of the old saved photo); the whole frame is saved after.
-    let small = send; const sk2 = Math.min(1, 1280 / Math.max(send.width, send.height));
+    let small = send; const sk2 = Math.min(1, 1000 / Math.max(send.width, send.height)); // step 1 only needs the shelf: ~1000 px (Dec 24 speed test)
     if (sk2 < 1) { small = document.createElement("canvas"); small.width = Math.round(send.width * sk2); small.height = Math.round(send.height * sk2); small.getContext("2d").drawImage(send, 0, 0, small.width, small.height); }
     const tPrep = performance.now(); let jpeg = small.toDataURL("image/jpeg", 0.7);
     if (jpeg.length > 200000) jpeg = small.toDataURL("image/jpeg", 0.55);
     const tEnc = performance.now();
     const slowT = setTimeout(() => { if (aiBusy && $("state").textContent === "Asking AI") $("detail").innerHTML += "<br><small>Slow connection, still sending…</small>"; }, 8000);
-    // Double Opus pull (Eric, Dec 24 call: "Okay. Now, let's build that."). Only this try copy does it; Ask AI elsewhere is unchanged.
-    // Pull 1: the small photo plus the order line (shelf, aisle, side, bay, price) finds that one shelf and the rough spot.
-    // Pull 2: a full-sharpness crop of that shelf, cut here from the 4K frame, reads the tags and the jar.
-    // Three answers: here it is, probably around here (that one shelf), or this is its spot but it looks empty.
+    // Sonnet shelf, Haiku box (Eric, Dec 24 call: "Yeah, go ahead and build it."). Only this try copy does it; Ask AI elsewhere is unchanged.
+    // Step 1: Sonnet looks at a small copy of the shelf photo and marks the shelf area. The server adds Kroger's own product picture when Kroger
+    //         lists the item, and the name-brand rule for name brands. Step 2: Haiku reads one full-sharpness crop of that area, cut here from the 4K frame,
+    //         and boxes the item or says not found. No shelf number and no guesses.
     const hint = { ...(shotLoc || {}), price: shotPrice || 0 };
-    let { data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", item: name.slice(0, 200), image: jpeg, strip: !!hasPic, hint } }); clearTimeout(slowT);
+    let { data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", item: name.slice(0, 160), image: jpeg, price: shotPrice || 0 } }); clearTimeout(slowT);
     if (!error && data && !data.error && !data.out_of_reads) data = await closeLook(data);
     async function closeLook(d1) {
-      const W = send.width, X = v => v * W / 100 - strip, Y = v => v * c.height / 100;
+      const X = v => v * c.width / 100, Y = v => v * c.height / 100;
+      const base = { model: "sonnet+haiku", reads_left: d1.reads_left, ref_name: d1.ref_name || null, name_brand: !!d1.name_brand, where: d1.where, shelf: null };
       const a = Array.isArray(d1.area) ? d1.area : Array.isArray(d1.box) ? d1.box : null;
-      if (!a) return { ...d1, found: false, tip: "It couldn't tell which shelf. Try again a step closer." };
+      if (!a) return { ...base, found: false, timing: d1.timing, tip: "It couldn't tell where to look. Try again a step closer.", pull: "no area" };
       let x0 = Math.max(0, X(a[0])), x1 = Math.min(c.width, X(a[2])), y0 = Math.max(0, Y(a[1])), y1 = Math.min(c.height, Y(a[3]));
-      if (x1 - x0 < 8 || y1 - y0 < 8) return { ...d1, found: false, tip: "It couldn't tell which shelf. Try again a step closer." };
-      const pw = (x1 - x0) * 0.06, ph = Math.max((y1 - y0) * 0.3, c.height * 0.02);
+      if (x1 - x0 < 8 || y1 - y0 < 8) return { ...base, found: false, timing: d1.timing, tip: "It couldn't tell where to look. Try again a step closer.", pull: "no area" };
+      const pw = (x1 - x0) * 0.06, ph = Math.max((y1 - y0) * 0.3, c.height * 0.02); // same padding as the Dec 24 tests
       x0 = Math.max(0, x0 - pw); x1 = Math.min(c.width, x1 + pw); y0 = Math.max(0, y0 - ph); y1 = Math.min(c.height, y1 + ph);
-      const band = [(x0 + strip) / W * 100, y0 / c.height * 100, (x1 + strip) / W * 100, y1 / c.height * 100];
-      // Pull 2 in slices (Eric, Dec 24 call: "Second pull zooms in along the whole yellow shelf. Slice by slice."): the shelf is cut
-      // from the full 4K frame into overlapping slices, each blown up 2x, and all slices are read at the same time.
-      const kf = full.width / c.width, fx0 = x0 * kf, fx1 = x1 * kf, fy0 = y0 * kf, fh = (y1 - y0) * kf;
-      const sliceW = Math.max(200, fh * 1.4), step = sliceW * 0.8, cuts = [];
-      for (let sx = fx0; ; sx += step) { const ex = Math.min(fx1, sx + sliceW); cuts.push([sx, ex]); if (ex >= fx1 || cuts.length >= 8) break; }
-      setState("scan", "Looking closer", "Reading that shelf up close, " + cuts.length + " slices at once…");
-      const t2 = performance.now();
-      const reads = await Promise.all(cuts.map(async ([sx, ex]) => {
-        const sw = ex - sx, z = Math.min(2, 1568 / Math.max(sw, fh)), cc = document.createElement("canvas");
-        cc.width = Math.round(sw * z); cc.height = Math.round(fh * z);
-        cc.getContext("2d").drawImage(full, sx, fy0, sw, fh, 0, 0, cc.width, cc.height);
-        let img2 = cc.toDataURL("image/jpeg", 0.9); if (img2.length > 1200000) img2 = cc.toDataURL("image/jpeg", 0.75);
-        try { const { data: d2, error: e2 } = await sb.functions.invoke("shelf-pull", { body: { mode: "close", item: name.slice(0, 200), image: img2, hint, pass: d1.pass } });
-          return e2 || !d2 || d2.error ? null : { d2, sx, ex }; } catch { return null; }
-      }));
-      const two = { ms: Math.round(performance.now() - t2), slices: cuts.length, ok: reads.filter(Boolean).length };
-      const base = { model: d1.model, reads_left: d1.reads_left, timing: { ...(d1.timing || {}), pull2: two }, where: d1.where, shelf: null };
-      // A slice's box (in % of that slice) back to % of the photo Ask AI was sent.
-      const toSend = (r, b) => { const w = r.ex - r.sx; return [((r.sx + b[0] / 100 * w) / kf + strip) / W * 100, (fy0 + b[1] / 100 * fh) / kf / c.height * 100,
-        ((r.sx + b[2] / 100 * w) / kf + strip) / W * 100, (fy0 + b[3] / 100 * fh) / kf / c.height * 100]; };
-      const ok = reads.filter(Boolean), rank = { high: 3, medium: 2, low: 1 };
-      const hit = ok.filter(r => r.d2.found && Array.isArray(r.d2.box) && String(r.d2.confidence || "").toLowerCase() !== "low")
-        .sort((a, b) => (rank[String(b.d2.confidence).toLowerCase()] || 0) - (rank[String(a.d2.confidence).toLowerCase()] || 0))[0];
-      if (hit) return { ...base, found: true, confidence: hit.d2.confidence, box: toSend(hit, hit.d2.box), where: hit.d2.where || d1.where, read: hit.d2.read, pull: "found" };
-      const gone = ok.find(r => r.d2.empty && Array.isArray(r.d2.box) && String(r.d2.confidence || "").toLowerCase() !== "low");
-      if (gone) return { ...base, found: false, empty: true, box: toSend(gone, gone.d2.box), where: gone.d2.where || d1.where, read: gone.d2.read, pull: "empty" };
-      return { ...base, found: false, probably: band, read: ok.map(r => r.d2.read).filter(Boolean).join(" | ").slice(0, 160), pull: ok.length ? "probably" : "wide only" };
+      // One crop of that area from the full 4K frame, at most 1568 px on its long side.
+      const kf = full.width / c.width, fx0 = x0 * kf, fy0 = y0 * kf, fw = (x1 - x0) * kf, fh = (y1 - y0) * kf;
+      const z = Math.min(1, 1568 / Math.max(fw, fh)), cc = document.createElement("canvas");
+      cc.width = Math.round(fw * z); cc.height = Math.round(fh * z);
+      cc.getContext("2d").drawImage(full, fx0, fy0, fw, fh, 0, 0, cc.width, cc.height);
+      let img2 = cc.toDataURL("image/jpeg", 0.9); if (img2.length > 1200000) img2 = cc.toDataURL("image/jpeg", 0.75);
+      setState("scan", "Looking closer", "Reading that shelf up close…");
+      const t2 = performance.now(); let d2 = null;
+      try { const r2 = await sb.functions.invoke("shelf-pull", { body: { mode: "close", item: name.slice(0, 160), image: img2, price: shotPrice || 0, pass: d1.pass, ref: d1.ref || undefined, name_brand: !!d1.name_brand } });
+        d2 = r2.error || !r2.data || r2.data.error ? null : r2.data; } catch {}
+      const timing = { ...(d1.timing || {}), close: { ms: Math.round(performance.now() - t2), crop: [cc.width, cc.height], server: d2 && d2.timing || null } };
+      if (!d2) return { ...base, found: false, timing, tip: "The close-up didn't come back. Try again.", pull: "close failed" };
+      if (d2.found && Array.isArray(d2.box)) {
+        const bb = d2.box; // % of the crop back to % of the photo
+        return { ...base, timing, found: true, confidence: d2.confidence, where: d2.where || d1.where, read: d2.read, pull: "found",
+          box: [(x0 + bb[0] / 100 * (x1 - x0)) / c.width * 100, (y0 + bb[1] / 100 * (y1 - y0)) / c.height * 100, (x0 + bb[2] / 100 * (x1 - x0)) / c.width * 100, (y0 + bb[3] / 100 * (y1 - y0)) / c.height * 100] };
+      }
+      return { ...base, timing, found: false, read: d2.read, tip: "Not found in this shot. Try another section of the shelf.", pull: "not found" };
     }
     const tBack = performance.now(), st = data && data.timing || null;
     const timing = { prep_ms: Math.round(tPrep - tTap), encode_ms: Math.round(tEnc - tPrep), call_ms: Math.round(tBack - tEnc),
@@ -1524,10 +1516,10 @@ $("aiBtn").onclick = async () => {
         grab.width = c.width; grab.height = c.height;
         const W = send.width, X = v => Math.max(0, v * W / 100 - strip); // whole-image % back to the shelf photo
         if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, true, "SHELFIE THINKS IT'S HERE", 8); }
-      } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + left + "</small>"); }
-    else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + left + "</small>");
+      } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Found in " + secs + " seconds" + left + "</small>"); }
+    else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Took " + secs + " seconds" + left + "</small>");
     const tShown = performance.now(); // the answer is on screen
-    if (!err && data) {
+    if (!err && data && atStore) {
       // Log it (it waits in the review queue), with the words on this frame so the local matcher can be replayed on it later.
       const lb = lastLocal && lastLocal.name === name && Date.now() - lastLocal.at < 120e3 ? { score: lastLocal.score, text: lastLocal.text } : null;
       const ai = { found: !!data.found, where: String(data.where || "").slice(0, 120), shelf: data.shelf || null, confidence: data.confidence || null,
@@ -1615,7 +1607,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-24-pull2"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-24-sh1"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
