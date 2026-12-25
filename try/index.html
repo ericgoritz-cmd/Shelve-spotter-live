@@ -1376,6 +1376,17 @@ function savedNo() {
 // ---------- Ask AI (Supabase function "shelf-ai") ----------
 // Sends one camera frame + the item name to Claude (Haiku). The key stays in Supabase; only signed-in shoppers can use it.
 let aiBusy = false;
+// Get ready ahead (Eric, Dec 25: "Build that too"): as soon as an item is picked, the server fetches Kroger's picture and the brand rule
+// and wakes up, so Ask AI only has to send the shelf photo.
+let prep = null; // { name, at, p: promise, data }
+function prepNow(name) {
+  if (!name || !sb || !sbUser || (prep && prep.name === name && Date.now() - prep.at < 600e3)) return;
+  const me = { name, at: Date.now(), data: null };
+  me.p = sb.functions.invoke("shelf-pull", { body: { mode: "prep", item: name.slice(0, 160) } })
+    .then(r => { me.data = r.error || !r.data || r.data.error ? null : r.data; return me.data; }).catch(() => null);
+  prep = me;
+}
+setInterval(() => { try { prepNow(nameVal()); } catch {} }, 1000);
 $("aiBtn").onclick = async () => {
   if (aiBusy) return;
   const name = nameVal();
@@ -1432,11 +1443,23 @@ $("aiBtn").onclick = async () => {
     //         lists the item, and the name-brand rule for name brands. Step 2: Haiku reads one full-sharpness crop of that area, cut here from the 4K frame,
     //         and boxes the item or says not found. No shelf number and no guesses.
     const hint = { ...(shotLoc || {}), price: shotPrice || 0 };
-    let { data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", item: name.slice(0, 160), image: jpeg, price: shotPrice || 0 } }); clearTimeout(slowT);
+    // The order screenshot's product picture goes to the AI first (Eric, Dec 25: "Use the order picture"); Kroger's picture is the backup.
+    let orderRef = "";
+    try { const op = $("bigImg");
+      if (!$("pic").hidden && op.complete && op.naturalWidth > 0) {
+        const k3 = Math.min(1, 600 / Math.max(op.naturalWidth, op.naturalHeight)), oc = document.createElement("canvas");
+        oc.width = Math.max(1, Math.round(op.naturalWidth * k3)); oc.height = Math.max(1, Math.round(op.naturalHeight * k3));
+        oc.getContext("2d").drawImage(op, 0, 0, oc.width, oc.height); orderRef = oc.toDataURL("image/jpeg", 0.85).replace(/^data:image\/\w+;base64,/, "");
+      } } catch { orderRef = ""; }
+    // The ready-ahead answer for this item, if it came back (or is about to: wait up to 3 s for one already on its way).
+    let pre = null;
+    if (prep && prep.name === name && Date.now() - prep.at < 600e3) pre = prep.data || await Promise.race([prep.p, new Promise(r => setTimeout(() => r(null), 3000))]);
+    const preBody = pre ? { prepped: true, kroger_ref: pre.ref || undefined, ref_name: pre.ref_name || undefined, name_brand: !!pre.name_brand } : {};
+    let { data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", item: name.slice(0, 160), image: jpeg, price: shotPrice || 0, order_ref: orderRef || undefined, ...preBody } }); clearTimeout(slowT);
     if (!error && data && !data.error && !data.out_of_reads) data = await closeLook(data);
     async function closeLook(d1) {
       const X = v => v * c.width / 100, Y = v => v * c.height / 100;
-      const base = { model: "sonnet+haiku", reads_left: d1.reads_left, ref_name: d1.ref_name || null, name_brand: !!d1.name_brand, where: d1.where, shelf: null };
+      const base = { model: "sonnet+haiku", reads_left: d1.reads_left, ref_name: d1.ref_name || null, ref_kind: d1.ref_kind || null, prepped: !!pre, name_brand: !!d1.name_brand, where: d1.where, shelf: null };
       const a = Array.isArray(d1.area) ? d1.area : Array.isArray(d1.box) ? d1.box : null;
       if (!a) return { ...base, found: false, timing: d1.timing, tip: "It couldn't tell where to look. Try again a step closer.", pull: "no area" };
       let x0 = Math.max(0, X(a[0])), x1 = Math.min(c.width, X(a[2])), y0 = Math.max(0, Y(a[1])), y1 = Math.min(c.height, Y(a[3]));
@@ -1451,7 +1474,7 @@ $("aiBtn").onclick = async () => {
       let img2 = cc.toDataURL("image/jpeg", 0.9); if (img2.length > 1200000) img2 = cc.toDataURL("image/jpeg", 0.75);
       setState("scan", "Looking closer", "Reading that shelf up close…");
       const t2 = performance.now(); let d2 = null;
-      try { const r2 = await sb.functions.invoke("shelf-pull", { body: { mode: "close", item: name.slice(0, 160), image: img2, price: shotPrice || 0, pass: d1.pass, ref: d1.ref || undefined, name_brand: !!d1.name_brand } });
+      try { const r2 = await sb.functions.invoke("shelf-pull", { body: { mode: "close", item: name.slice(0, 160), image: img2, price: shotPrice || 0, pass: d1.pass, ref: orderRef || (pre && pre.ref) || d1.ref || undefined, ref_kind: orderRef ? "order" : "kroger", name_brand: !!d1.name_brand } });
         d2 = r2.error || !r2.data || r2.data.error ? null : r2.data; } catch {}
       const timing = { ...(d1.timing || {}), close: { ms: Math.round(performance.now() - t2), crop: [cc.width, cc.height], server: d2 && d2.timing || null } };
       if (!d2) return { ...base, found: false, timing, tip: "The close-up didn't come back. Try again.", pull: "close failed" };
@@ -1526,7 +1549,7 @@ $("aiBtn").onclick = async () => {
         tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic, stop: data.stop || null, partial: !!data.partial, reads_left: data.reads_left ?? null, unsure: !!unsure,
         second_look: data.second_look || null, timing: { ...timing, total_ms: Math.round(tShown - tTap) },
         brand: brandName || null, brand_box: bb, brand_only: brandOnly,
-        double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint } };
+        double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint, ref: data.ref_kind || null, prepped: !!data.prepped } };
       const scanP = (async () => {
         let ocr = null; try { const d = await within(recognize(c, "11"), 6000); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
         // A brand box is not a find: saved as not found, with no item box, so "Found here before" never brings it back.
@@ -1607,7 +1630,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-24-sh1"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-25-sh2"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
