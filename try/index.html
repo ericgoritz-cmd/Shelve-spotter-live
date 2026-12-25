@@ -45,6 +45,9 @@ input[type=file] { display: none; }
 #tick { position: fixed; left: 50%; top: 42%; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; background: #3ddc84; color: #0d1210;
   font: 900 76px/120px system-ui, sans-serif; text-align: center; pointer-events: none; opacity: 0; transform: scale(.6); transition: opacity .15s, transform .15s; z-index: 30; }
 #tick.on { opacity: 1; transform: scale(1); }
+#pulseBox { position: absolute; border: 6px solid #ffd23f; border-radius: 6px; pointer-events: none; box-shadow: 0 0 18px 4px rgba(255,210,63,.85); animation: boxpulse 1.2s ease-in-out infinite; }
+#pulseBox[hidden] { display: none; }
+@keyframes boxpulse { 0%, 100% { opacity: 1; box-shadow: 0 0 22px 6px rgba(255,210,63,.95); } 50% { opacity: .35; box-shadow: 0 0 4px 1px rgba(255,210,63,.3); } }
 @media (prefers-reduced-motion: no-preference) { .dot.scan { animation: pulse 1s infinite; } @keyframes pulse { 50% { opacity: .3; } } }
 .detail { font-size: .95rem; color: #d9e2de; margin: 0; }
 .detail q { color: var(--tag); font-weight: 700; }
@@ -98,6 +101,7 @@ input[type=file] { display: none; }
   <video id="video" playsinline muted autoplay></video>
   <canvas id="frozen"></canvas>
   <canvas id="overlay"></canvas>
+  <div id="pulseBox" hidden></div>
   <div id="zoneBand" class="zone" hidden><span>Look here first</span></div>
 </div>
 
@@ -1206,13 +1210,17 @@ async function logScan(r) {
     if (r.photo) row.photo_path = photoPath(id, day);
     try { const { error } = await within(sb.from("scans").insert(row), 12000); if (error && error.code !== "23505") throw error; }
     catch { row.photo_path = null; return keep("Saved on this phone for review. It goes up when there's signal."); }
-    if (review) savedNote("Saved for review");
-    if (r.photo) (async () => { // the photo follows; if it can't go now, a small copy waits on the phone
+    if (review) savedNote(r.photo ? "Waiting to send the photo" : "Saved");
+    if (r.photo) (async () => { // the photo follows; a small copy waits on the phone first, in case the upload gets cut off (Dec 25)
+      const backup = smallPhoto(r.photo);
+      if (backup) saveScanQ(loadScanQ().concat({ id, day, kind: "photo", path: row.photo_path, photo: backup, at: Date.now(), hold: true }));
+      const dropBackup = () => saveScanQ(loadScanQ().filter(x => !(x.id === id && x.kind === "photo")));
       try { // the whole frame first, for reading again later; the smaller copy only if that one won't go
         const full = r.full || r.photo; let sentFull = false;
         try { const fb = await within(fullJpeg(full), 8000); if (fb) { await sendPhoto(row.photo_path, fb); sentFull = true; } } catch {}
-        if (!sentFull) { const blob = await within(shrinkJpeg(r.photo), 8000); if (!blob) throw 0; await sendPhoto(row.photo_path, blob); } }
-      catch { const u = smallPhoto(r.photo); if (u) saveScanQ(loadScanQ().concat({ id, day, kind: "photo", path: row.photo_path, photo: u, at: Date.now() })); }
+        if (!sentFull) { const blob = await within(shrinkJpeg(r.photo), 8000); if (!blob) throw 0; await sendPhoto(row.photo_path, blob); }
+        dropBackup(); if (review) savedNote("Saved"); }
+      catch { if (backup) { const q = loadScanQ(), e = q.find(x => x.id === id && x.kind === "photo"); if (e) { e.hold = false; saveScanQ(q); } } savedNote("Photo waiting to send"); }
     })();
     return id;
   } catch { return null; }
@@ -1231,7 +1239,7 @@ async function flushScans() {
   if (!sb || !sbUser || flushingScans || aiBusy || !loadScanQ().length) return; flushingScans = true; let sent = 0;
   try {
     for (const e of loadScanQ()) {
-      if (e.kind === "photo") { await sendPhoto(e.path, urlBlob(e.photo)); }
+      if (e.kind === "photo") { if (e.hold && Date.now() - e.at < 180e3) continue; await sendPhoto(e.path, urlBlob(e.photo)); }
       else if (e.kind === "mark") { const { error } = await within(sb.rpc("mark_scan", { p_id: e.id, p_verdict: e.mark }), 12000); if (error) throw error; }
       else {
         const row = Object.assign({}, e.row, { photo_path: e.photo ? photoPath(e.id, e.day) : null });
@@ -1394,7 +1402,9 @@ $("aiBtn").onclick = async () => {
   if (!sb) { setState("stop", "AI not ready", "Couldn't reach Supabase. Check your signal and reload."); return; }
   if (!sbUser) { setState("stop", "Sign in first", "Ask AI is for signed-in shoppers. Tap Save spot, then sign in at the bottom."); return; }
   // Eric's try copy (Dec 24): a find also runs off a home shelf with no store picked; it just saves nothing then.
-  const atStore = storeSure();
+  // Dec 25 (Eric: "it's got to be automatic"): every find saves to the store the app or bubble gives, no question.
+  // When that store isn't confirmed (over 3 hours old, or a guess between stores side by side) it still saves, tagged for the review page.
+  const atStore = !!storeKey(), storeUnsure = atStore && !storeSure();
   // A saved find for this item at this store comes first (unless the shopper just said it's not there).
   const sk = savedKey();
   if (atStore && sk && savedHas[sk] === true && savedSkip !== sk) {
@@ -1542,6 +1552,7 @@ $("aiBtn").onclick = async () => {
       } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Found in " + secs + " seconds" + left + "</small>"); }
     else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Took " + secs + " seconds" + left + "</small>");
     const tShown = performance.now(); // the answer is on screen
+    if (!err && data && !atStore) savedNote("Not saved: no store picked");
     if (!err && data && atStore) {
       // Log it (it waits in the review queue), with the words on this frame so the local matcher can be replayed on it later.
       const lb = lastLocal && lastLocal.name === name && Date.now() - lastLocal.at < 120e3 ? { score: lastLocal.score, text: lastLocal.text } : null;
@@ -1549,7 +1560,7 @@ $("aiBtn").onclick = async () => {
         tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic, stop: data.stop || null, partial: !!data.partial, reads_left: data.reads_left ?? null, unsure: !!unsure,
         second_look: data.second_look || null, timing: { ...timing, total_ms: Math.round(tShown - tTap) },
         brand: brandName || null, brand_box: bb, brand_only: brandOnly,
-        double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint, ref: data.ref_kind || null, prepped: !!data.prepped } };
+        store_unsure: storeUnsure, double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint, ref: data.ref_kind || null, prepped: !!data.prepped } };
       const scanP = (async () => {
         let ocr = null; try { const d = await within(recognize(c, "11"), 6000); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
         // A brand box is not a find: saved as not found, with no item box, so "Found here before" never brings it back.
@@ -1630,7 +1641,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-25-sh2"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-25-sh3"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -2096,7 +2107,7 @@ function mapper() {
   const s = fit(W / fw, H / fh), ox = (W - fw * s) / 2, oy = (H - fh * s) / 2;
   return (x, y) => [x * s + ox, y * s + oy];
 }
-function clearOverlay() { const g = overlay.getContext("2d"); overlay.width = overlay.clientWidth * devicePixelRatio; overlay.height = overlay.clientHeight * devicePixelRatio; g.clearRect(0, 0, overlay.width, overlay.height); }
+function clearOverlay() { const pb = $("pulseBox"); if (pb) pb.hidden = true; const g = overlay.getContext("2d"); overlay.width = overlay.clientWidth * devicePixelRatio; overlay.height = overlay.clientHeight * devicePixelRatio; g.clearRect(0, 0, overlay.width, overlay.height); }
 function drawBoxes(snap, best, strong, label, pad) {
   clearOverlay();
   const g = overlay.getContext("2d"), d = devicePixelRatio; g.scale(d, d);
@@ -2105,6 +2116,10 @@ function drawBoxes(snap, best, strong, label, pad) {
   if (strong) { g.fillStyle = "rgba(0,0,0,.45)"; g.beginPath(); g.rect(0, 0, overlay.clientWidth, overlay.clientHeight); g.rect(x1, y0, x0 - x1, y1 - y0); g.fill("evenodd"); }
   const col = best.color || "#ffd23f";
   g.strokeStyle = col; g.lineWidth = strong ? 5 : 3; g.setLineDash(strong ? [] : [10, 8]); g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]);
+  // Eric, Dec 25: the found box pulses, brighter and dimmer, in yellow.
+  if (strong && !best.color) { const pb = $("pulseBox"); if (pb) { const L = Math.min(x0, x1), T = Math.min(y0, y1);
+    pb.style.left = (overlay.offsetLeft + L - 4) + "px"; pb.style.top = (overlay.offsetTop + T - 4) + "px";
+    pb.style.width = (Math.abs(x1 - x0) + 8) + "px"; pb.style.height = (Math.abs(y1 - y0) + 8) + "px"; pb.hidden = false; } }
   if (strong) {
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, a = 26, W = overlay.clientWidth, H = overlay.clientHeight;
     // The arrow sits where there's room around the box (above, below, left or right) and points AT the box.
