@@ -190,7 +190,7 @@ async function card(r) {
   el.innerHTML = `
     <div class="ph">${url ? `<img alt="Scan photo">` : `<p class="note" style="color:#fff;padding:12px">No photo saved</p>`}</div>
     <p class="meta"><b class="item"></b><br>${what}${lb ? "<br>Before the AI, the phone's best guess was " + esc(lb.text) + " (" + Number(lb.score).toFixed(2) + ")" : ""}
-      <br>${esc(r.store || "No store")} · ${new Date(r.created_at).toLocaleString()}${r.verdict ? " · shopper said <b>" + esc(r.verdict) + "</b>" : ""}</p>
+      <br>${esc(r.store || "No store")}${r.ai && r.ai.store_unsure ? ' <b style="color:#ff9f1c">· store not confirmed</b>' : ""} · ${new Date(r.created_at).toLocaleString()}${r.verdict ? " · shopper said <b>" + esc(r.verdict) + "</b>" : ""}</p>
     ${url ? `<div class="rerun"><div class="row"><button class="btn rerunb" type="button">Rerun Ask AI (1 read)</button><button class="btn wcb" type="button">Word check (1 read)</button></div>
       <label class="codel" hidden><input type="checkbox" class="codeb"> With store-spot code <b class="codev"></b></label>
       <div class="cols" hidden><div class="was"></div><div class="now"></div></div><p class="note reout"></p></div>` : ""}
