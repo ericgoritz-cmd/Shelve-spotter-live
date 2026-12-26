@@ -66,6 +66,7 @@ input[type=text], input[type=email], input[type=password] { width: 100%; font-si
     <button class="btn ok" id="go" type="button">Sign in</button>
     <p class="note" id="msg"></p>
   </section>
+  <section class="card" id="saveCheck" hidden></section>
   <p class="note" id="status">Loading…</p>
   <div id="list" style="display:grid;gap:14px"></div>
 </main>
@@ -133,14 +134,29 @@ async function counts() {
   const t = document.querySelector('[data-q="finds"]'); if (t) t.textContent = "All finds" + (n.pending || n.none ? " (" + ((n.pending || 0) + (n.none || 0)) + ")" : "");
   const rm = document.querySelector('[data-q="removed"]'); if (rm) rm.textContent = "Removed" + (n.removed ? " (" + n.removed + ")" : "");
 }
+// Dec 26 (Eric: "put the data in the background data set where we do the review"): reads taken against finds saved,
+// per day. Here only; shoppers never see it. Hidden until the Dec 26 SQL (shelfie_save_check) is in.
+async function saveCheck() {
+  const el = $("saveCheck");
+  try {
+    const { data, error } = await sb.rpc("shelfie_save_check", { p_days: 7 });
+    if (error || !Array.isArray(data) || !data.length) { el.hidden = true; return; }
+    const td = v => "<td style='text-align:right;padding:2px 8px'>" + v + "</td>";
+    el.innerHTML = "<b>Saves, last 7 days</b> <small>(reads taken vs finds saved; reruns here don't count)</small>" +
+      "<table style='border-collapse:collapse;margin-top:6px;font-size:.9rem'><tr><th style='text-align:left'>Day</th><th>Reads</th><th>Finds saved</th><th>With photo</th><th>Missing</th><th>Screenshots</th></tr>" +
+      data.map(r => "<tr><td>" + new Date(r.day + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + "</td>" +
+        td(r.reads) + td(r.finds) + td(r.with_photo) + td(r.missing ? "<b>" + r.missing + "</b>" : "0") + td(r.shots) + "</tr>").join("") + "</table>";
+    el.hidden = false;
+  } catch { el.hidden = true; }
+}
 async function load() {
-  $("list").innerHTML = ""; $("status").textContent = "Loading…"; counts();
+  $("list").innerHTML = ""; $("status").textContent = "Loading…"; counts(); saveCheck();
   // All finds = every shopper's saved finds not yet checked (phone finds and AI finds), newest first, with a photo and a box.
   const open = ["finds", "close", "misses"].includes(queue), qs = open ? ["none", "pending"] : [queue];
   const got = await Promise.all(qs.map(q => sb.rpc("review_queue", { p_review: q, p_limit: 100 })));
   const bad = got.find(g => g.error); if (bad) { $("status").textContent = "Couldn't load: " + bad.error.message; return; }
   let data = got.flatMap(g => g.data || []).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-  if (queue === "finds") data = data.filter(r => !isClose(r) && r.found !== false && r.photo_path && r.frame_w && (r.box || r.method === "button")); // a Found it tap may have no box yet
+  if (queue === "finds") data = data.filter(r => !isClose(r) && r.found !== false && r.photo_path && r.frame_w && (r.box || r.method === "button" || (r.ai && r.ai.server_saved))); // Dec 26: a find the server saved shows even if the phone never added its box // a Found it tap may have no box yet
   // Close calls: the shopper tapped "Close, not exact" (right area, box not on the item). Kept apart so the box can be moved.
   if (queue === "close") data = data.filter(isClose);
   // Misses: the AI didn't see the item. If it's in the photo after all, put the box on it and save.
