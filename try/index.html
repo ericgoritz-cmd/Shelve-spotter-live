@@ -1206,6 +1206,7 @@ async function logScan(r) {
     const review = row.review === "pending";
     const keep = why => { saveScanQ(loadScanQ().concat({ id, day, row, photo: r.photo ? smallPhoto(r.photo) : null, at: Date.now() }));
       if (review) savedNote(why); return id; };
+    if (r.serverId && sb && sbUser) return fillScan(r, row, review);
     if (!sb || !sbUser) return keep("Saved on this phone for review. It goes up once you're signed in.");
     if (r.photo) row.photo_path = photoPath(id, day);
     try { const { error } = await within(sb.from("scans").insert(row), 12000); if (error && error.code !== "23505") throw error; }
@@ -1225,6 +1226,29 @@ async function logScan(r) {
     return id;
   } catch { return null; }
 }
+const SAVED_NOTE = "Saved";
+// Dec 26 (Eric's go: "the read and the save's got to happen at the same time"): Ask AI now saves the find on the
+// server in the same trip as the read, with the photo the AI saw. The phone only adds its part (the box on the whole
+// frame, the words it read, the full photo). Anything that can't go now waits on this phone and goes later.
+async function fillRow(id, patch) { const { error } = await within(sb.rpc("shelfie_scan_fill", { p_id: id, p_row: patch }), 12000); if (error) throw error; }
+async function fillScan(r, row, review) {
+  const id = r.serverId, day = new Date().toISOString().slice(0, 10);
+  const patch = { found: row.found, matched: row.matched, box: row.box, frame_w: row.frame_w, frame_h: row.frame_h, ocr: row.ocr, local_best: row.local_best, ai: row.ai };
+  try { await fillRow(id, patch); } catch { saveScanQ(loadScanQ().concat({ id, day, kind: "fill", patch, at: Date.now() })); }
+  if (review) savedNote(SAVED_NOTE);
+  if (r.photo) (async () => { // the full photo replaces the server's small copy once it's up
+    const path = photoPath(id, day), backup = smallPhoto(r.photo);
+    if (backup) saveScanQ(loadScanQ().concat({ id, day, kind: "photo", path, photo: backup, fill: true, at: Date.now(), hold: true }));
+    const drop = () => saveScanQ(loadScanQ().filter(x => !(x.id === id && x.kind === "photo")));
+    try {
+      const full = r.full || r.photo; let sent = false;
+      try { const fb = await within(fullJpeg(full), 8000); if (fb) { await sendPhoto(path, fb); sent = true; } } catch {}
+      if (!sent) { const blob = await within(shrinkJpeg(r.photo), 8000); if (!blob) throw 0; await sendPhoto(path, blob); }
+      await fillRow(id, { photo_path: path }); drop();
+    } catch { const q = loadScanQ(), e = q.find(x => x.id === id && x.kind === "photo"); if (e) { e.hold = false; saveScanQ(q); } }
+  })();
+  return id;
+}
 async function markScan(scanP, verdict) {
   const id = await scanP; if (!id) return;
   const q = loadScanQ(), e = q.find(x => x.id === id && !x.kind);
@@ -1239,7 +1263,8 @@ async function flushScans() {
   if (!sb || !sbUser || flushingScans || aiBusy || !loadScanQ().length) return; flushingScans = true; let sent = 0;
   try {
     for (const e of loadScanQ()) {
-      if (e.kind === "photo") { if (e.hold && Date.now() - e.at < 180e3) continue; await sendPhoto(e.path, urlBlob(e.photo)); }
+      if (e.kind === "photo") { if (e.hold && Date.now() - e.at < 180e3) continue; await sendPhoto(e.path, urlBlob(e.photo)); if (e.fill) await fillRow(e.id, { photo_path: e.path }); }
+      else if (e.kind === "fill") await fillRow(e.id, e.patch);
       else if (e.kind === "mark") { const { error } = await within(sb.rpc("mark_scan", { p_id: e.id, p_verdict: e.mark }), 12000); if (error) throw error; }
       else {
         const row = Object.assign({}, e.row, { photo_path: e.photo ? photoPath(e.id, e.day) : null });
@@ -1465,11 +1490,15 @@ $("aiBtn").onclick = async () => {
     let pre = null;
     if (prep && prep.name === name && Date.now() - prep.at < 600e3) pre = prep.data || await Promise.race([prep.p, new Promise(r => setTimeout(() => r(null), 3000))]);
     const preBody = pre ? { prepped: true, kroger_ref: pre.ref || undefined, ref_name: pre.ref_name || undefined, name_brand: !!pre.name_brand } : {};
-    let { data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", item: name.slice(0, 160), image: jpeg, price: shotPrice || 0, order_ref: orderRef || undefined, ...preBody } }); clearTimeout(slowT);
+    // Dec 26: the server saves the find with the read; this is what it needs for that.
+    const saveMeta = { id: newId(), item: name.slice(0, 200), item_key: itemKey(name) || null, store: storeKey() || null,
+      store_unsure: !!storeKey() && typeof storeSure === "function" && !storeSure(), app_version: APP_VERSION,
+      frame: [c.width, c.height], sent: [small.width, small.height], strip: Math.round((typeof strip === "number" ? strip : 0) * small.width / send.width) };
+    let { data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", item: name.slice(0, 160), image: jpeg, price: shotPrice || 0, order_ref: orderRef || undefined, save: saveMeta, ...preBody } }); clearTimeout(slowT);
     if (!error && data && !data.error && !data.out_of_reads) data = await closeLook(data);
     async function closeLook(d1) {
       const X = v => v * c.width / 100, Y = v => v * c.height / 100;
-      const base = { model: "sonnet+haiku", reads_left: d1.reads_left, ref_name: d1.ref_name || null, ref_kind: d1.ref_kind || null, prepped: !!pre, name_brand: !!d1.name_brand, where: d1.where, shelf: null };
+      const base = { saved: d1.saved, scan_id: d1.scan_id, model: "sonnet+haiku", reads_left: d1.reads_left, ref_name: d1.ref_name || null, ref_kind: d1.ref_kind || null, prepped: !!pre, name_brand: !!d1.name_brand, where: d1.where, shelf: null };
       const a = Array.isArray(d1.area) ? d1.area : Array.isArray(d1.box) ? d1.box : null;
       if (!a) return { ...base, found: false, timing: d1.timing, tip: "It couldn't tell where to look. Try again a step closer.", pull: "no area" };
       let x0 = Math.max(0, X(a[0])), x1 = Math.min(c.width, X(a[2])), y0 = Math.max(0, Y(a[1])), y1 = Math.min(c.height, Y(a[3]));
@@ -1484,7 +1513,7 @@ $("aiBtn").onclick = async () => {
       let img2 = cc.toDataURL("image/jpeg", 0.9); if (img2.length > 1200000) img2 = cc.toDataURL("image/jpeg", 0.75);
       setState("scan", "Looking closer", "Reading that shelf up close…");
       const t2 = performance.now(); let d2 = null;
-      try { const r2 = await sb.functions.invoke("shelf-pull", { body: { mode: "close", item: name.slice(0, 160), image: img2, price: shotPrice || 0, pass: d1.pass, ref: orderRef || (pre && pre.ref) || d1.ref || undefined, ref_kind: orderRef ? "order" : "kroger", name_brand: !!d1.name_brand } });
+      try { const r2 = await sb.functions.invoke("shelf-pull", { body: { mode: "close", item: name.slice(0, 160), image: img2, price: shotPrice || 0, pass: d1.pass, save_id: d1.saved ? d1.scan_id : undefined, ref: orderRef || (pre && pre.ref) || d1.ref || undefined, ref_kind: orderRef ? "order" : "kroger", name_brand: !!d1.name_brand } });
         d2 = r2.error || !r2.data || r2.data.error ? null : r2.data; } catch {}
       const timing = { ...(d1.timing || {}), close: { ms: Math.round(performance.now() - t2), crop: [cc.width, cc.height], server: d2 && d2.timing || null } };
       if (!d2) return { ...base, found: false, timing, tip: "The close-up didn't come back. Try again.", pull: "close failed" };
@@ -1552,8 +1581,7 @@ $("aiBtn").onclick = async () => {
       } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Found in " + secs + " seconds" + left + "</small>"); }
     else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Took " + secs + " seconds" + left + "</small>");
     const tShown = performance.now(); // the answer is on screen
-    if (!err && data && !atStore) savedNote("Not saved: no store picked");
-    if (!err && data && atStore) {
+    if (!err && data) {
       // Log it (it waits in the review queue), with the words on this frame so the local matcher can be replayed on it later.
       const lb = lastLocal && lastLocal.name === name && Date.now() - lastLocal.at < 120e3 ? { score: lastLocal.score, text: lastLocal.text } : null;
       const ai = { found: !!data.found, where: String(data.where || "").slice(0, 120), shelf: data.shelf || null, confidence: data.confidence || null,
@@ -1564,7 +1592,7 @@ $("aiBtn").onclick = async () => {
       const scanP = (async () => {
         let ocr = null; try { const d = await within(recognize(c, "11"), 6000); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
         // A brand box is not a find: saved as not found, with no item box, so "Found here before" never brings it back.
-        return logScan({ method: "ai", found: !!data.found && !brandOnly, item: name, matched: ai.where, box: brandOnly ? null : aiBox, photo: c, full, W: c.width, H: c.height, ai, local_best: lb, ocr });
+        return logScan({ serverId: data.saved && data.scan_id ? data.scan_id : null, method: "ai", found: !!data.found && !brandOnly, item: name, matched: ai.where, box: brandOnly ? null : aiBox, photo: c, full, W: c.width, H: c.height, ai, local_best: lb, ocr });
       })();
       if (data.found && !unsure) {
         // Save the spot with no questions: the shelf height comes from the AI's look at this photo
@@ -1641,7 +1669,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-25-sh3"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-26-sh4"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
