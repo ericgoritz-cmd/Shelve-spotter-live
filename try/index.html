@@ -738,6 +738,7 @@ function chainHint(n) {
   return where ? "At " + $("store").value + ": " + where.charAt(0).toUpperCase() + where.slice(1) + "." : "";
 }
 try { $("store").value = localStorage.getItem("ss-store") || ""; $("branch").value = localStorage.getItem("ss-branch") || ""; } catch {}
+setTimeout(showLock, 0);
 $("store").onchange = () => { try { localStorage.setItem("ss-store", $("store").value); } catch {} storeStamp("you"); lastHintFor = null; };
 $("branch").oninput = () => { try { localStorage.setItem("ss-branch", $("branch").value); } catch {} storeStamp("you"); lastHintFor = null; };
 // Which store you're at (Eric, Dec 22 call: "let's make sure that we're in the correct store first"). The app sets it from where
@@ -745,7 +746,19 @@ $("branch").oninput = () => { try { localStorage.setItem("ss-branch", $("branch"
 // couldn't tell (two stores side by side), or the store is more than 3 hours old. Ask AI waits until then, so nothing saves to the wrong store.
 const STORE_FRESH_MS = 3 * 36e5;
 function storeStamp(src) { try { localStorage.setItem("ss-store-at", String(Date.now())); localStorage.setItem("ss-store-src", src); } catch {} }
+// Store lock (Eric, Dec 26: "once you start an order in one store and the store gets confirmed, that's where the store stays";
+// "there cannot be any way to switch stores while you're in an order"). Only a new order (or 4 idle hours) frees it.
+const STORE_LOCK = "ss-store-lock", LOCK_IDLE_MS = 4 * 36e5;
+function storeLock() { try { const l = JSON.parse(localStorage.getItem(STORE_LOCK) || "null"); if (l && l.store && Date.now() - l.at < LOCK_IDLE_MS) return l; } catch {} return null; }
+function showLock() { const l = storeLock(); $("store").disabled = $("branch").disabled = !!l;
+  if (l) { $("store").value = l.store; $("branch").value = l.branch || ""; } }
+function lockStore() { if (storeLock() || !$("store").value) return; let src = ""; try { src = localStorage.getItem("ss-store-src") || ""; } catch {}
+  if (src !== "app" && src !== "you") return;
+  try { localStorage.setItem(STORE_LOCK, JSON.stringify({ store: $("store").value, branch: $("branch").value, at: Date.now() })); } catch {} showLock(); }
+function touchLock() { const l = storeLock(); if (l) { l.at = Date.now(); try { localStorage.setItem(STORE_LOCK, JSON.stringify(l)); } catch {} } }
+function unlockStore() { try { localStorage.removeItem(STORE_LOCK); } catch {} showLock(); }
 function storeSure() {
+  if (storeLock()) return true;
   let at = 0, src = ""; try { at = +localStorage.getItem("ss-store-at") || 0; src = localStorage.getItem("ss-store-src") || ""; } catch {}
   return !!$("store").value && (src === "app" || src === "you") && Date.now() - at < STORE_FRESH_MS;
 }
@@ -1193,12 +1206,24 @@ const photoPath = (id, day) => sbUser.id + "/" + day + "/" + id + ".jpg";
 const aiQuiet = async () => { for (let i = 0; i < 240 && aiBusy; i++) await new Promise(r => setTimeout(r, 500)); };
 async function sendPhoto(path, blob) { await aiQuiet(); const { error } = await within(sb.storage.from("scan-photos").upload(path, blob, { contentType: "image/jpeg", upsert: false }), blob.size > 400000 ? 90000 : 30000);
   if (error && !/exist|duplicate/i.test(error.message || "")) throw error; }
+// Full-size photos wait on the phone (IndexedDB, which can hold them) until they land; no time limit (Dec 26).
+const fullDb = () => new Promise((ok, no) => { const q = indexedDB.open("ss-full", 1); q.onupgradeneeded = () => q.result.createObjectStore("p"); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+async function fullIdb(mode, fn) { const db = await fullDb(); return new Promise((ok, no) => { const t = db.transaction("p", mode), q = fn(t.objectStore("p")); let r;
+  if (q) q.onsuccess = () => { r = q.result; }; t.oncomplete = () => { db.close(); ok(r); }; t.onerror = t.onabort = () => { db.close(); no(t.error); }; }); }
+const fullPut = (id, v) => fullIdb("readwrite", s => s.put(v, id)), fullDel = id => fullIdb("readwrite", s => s.delete(id)), fullAll = () => fullIdb("readonly", s => s.getAll());
+const fullSending = new Set();
+const bufOf = b => b.arrayBuffer ? b.arrayBuffer() : new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsArrayBuffer(b); });
+async function sendFull(id, path, blob) {
+  if (fullSending.has(id)) return false; fullSending.add(id);
+  try { await sendPhoto(path, blob); try { await fullDel(id); } catch {} return true; } catch { return false; } finally { fullSending.delete(id); }
+}
 async function logScan(r) {
   try {
     const id = newId(), day = new Date().toISOString().slice(0, 10);
     let ocr = r.ocr ? { w: ocrLite(r.ocr.w), tw: ocrLite(r.ocr.tw) } : null;
     if (ocr && JSON.stringify(ocr).length > 50000) ocr.tw = ocr.tw.slice(0, 80), ocr.w = ocr.w.slice(0, 120);
     const box = Array.isArray(r.box) && r.box.length === 4 && r.box.every(Number.isFinite) ? r.box.map(v => Math.round(v)) : null;
+    if (storeSure()) { lockStore(); touchLock(); }
     const row = { id, app_version: APP_VERSION, store: storeKey() || null, item: r.item.slice(0, 200), item_key: itemKey(r.item) || null,
       method: r.method, found: r.found !== false, score: Number.isFinite(r.score) ? r.score : null, matched: (r.matched || "").slice(0, 200) || null, box,
       frame_w: r.W || null, frame_h: r.H || null, ai: r.ai || null, local_best: r.local_best || null, ocr, photo_path: null,
@@ -1215,11 +1240,14 @@ async function logScan(r) {
       const backup = smallPhoto(r.photo);
       if (backup) saveScanQ(loadScanQ().concat({ id, day, kind: "photo", path: row.photo_path, photo: backup, at: Date.now(), hold: true }));
       const dropBackup = () => saveScanQ(loadScanQ().filter(x => !(x.id === id && x.kind === "photo")));
-      try { // the whole frame first, for reading again later; the smaller copy only if that one won't go
-        const full = r.full || r.photo; let sentFull = false;
-        try { const fb = await within(fullJpeg(full), 8000); if (fb) { await sendPhoto(row.photo_path, fb); sentFull = true; } } catch {}
-        if (!sentFull) { const blob = await within(shrinkJpeg(r.photo), 8000); if (!blob) throw 0; await sendPhoto(row.photo_path, blob); }
-        dropBackup(); if (review) savedNote("Saved"); }
+      const full = r.full || r.photo; let fb = null;
+      try { fb = await fullJpeg(full); } catch {} // the whole frame, however long it takes to make
+      if (fb) {
+        let kept = false; try { await fullPut(id, { id, path: row.photo_path, buf: await bufOf(fb), at: Date.now() }); kept = true; dropBackup(); } catch {}
+        if (await sendFull(id, row.photo_path, fb)) { if (review) savedNote("Saved"); return; }
+        if (kept) { savedNote("Full photo waiting to send"); return; } // flushScans keeps trying until it lands
+      }
+      try { const blob = await within(shrinkJpeg(r.photo), 8000); if (!blob) throw 0; await sendPhoto(row.photo_path, blob); dropBackup(); if (review) savedNote("Saved"); }
       catch { if (backup) { const q = loadScanQ(), e = q.find(x => x.id === id && x.kind === "photo"); if (e) { e.hold = false; saveScanQ(q); } } savedNote("Photo waiting to send"); }
     })();
     return id;
@@ -1236,10 +1264,12 @@ async function markScan(scanP, verdict) {
 // Send what's waiting on this phone, oldest first. Stops at the first thing that can't go, and tries again later.
 let flushingScans = false;
 async function flushScans() {
-  if (!sb || !sbUser || flushingScans || aiBusy || !loadScanQ().length) return; flushingScans = true; let sent = 0;
+  if (!sb || !sbUser || flushingScans || aiBusy) return; flushingScans = true; let sent = 0;
+  try { for (const e of (await fullAll()) || []) { if (Date.now() - e.at > 14 * 864e5) { await fullDel(e.id); continue; } if (aiBusy) break; await sendFull(e.id, e.path, new Blob([e.buf], { type: "image/jpeg" })); } } catch {}
+  if (!loadScanQ().length) { flushingScans = false; return; }
   try {
     for (const e of loadScanQ()) {
-      if (e.kind === "photo") { if (e.hold && Date.now() - e.at < 180e3) continue; await sendPhoto(e.path, urlBlob(e.photo)); }
+      if (e.kind === "photo") { if (e.hold && Date.now() - e.at < 600e3) continue; await sendPhoto(e.path, urlBlob(e.photo)); }
       else if (e.kind === "mark") { const { error } = await within(sb.rpc("mark_scan", { p_id: e.id, p_verdict: e.mark }), 12000); if (error) throw error; }
       else {
         const row = Object.assign({}, e.row, { photo_path: e.photo ? photoPath(e.id, e.day) : null });
@@ -1641,7 +1671,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-25-sh3"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-26-sh4"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -2302,6 +2332,7 @@ const CHAINS = [[/fry|kroger|smith|king soop|ralph|qfc|fred meyer|dillon/i, "Fry
   [/family dollar/i, "Family Dollar"], [/walgreen/i, "Walgreens"], [/\bcvs\b/i, "CVS"], [/circle k|gas|chevron|shell|quiktrip|qt\b|maverik|76\b/i, "Circle K / gas station"]];
 function storeFromShelfie(st) {
   if (!st || !(st.name || st.chain)) return;
+  if (storeLock()) { showLock(); return; } // in an order: the store stays put
   const words = (st.name || "") + " " + (st.chain || "");
   const chain = (CHAINS.find(([re]) => re.test(words)) || [null, "Other"])[1];
   // Which one: the part of the store's name after the chain ("Fry's Food And Drug - Sahuarita" -> Sahuarita),
@@ -2314,10 +2345,16 @@ function storeFromShelfie(st) {
   $("store").value = chain; $("branch").value = branch;
   try { localStorage.setItem("ss-store", chain); localStorage.setItem("ss-branch", branch); } catch {}
   storeStamp(st.unsure ? "unsure" : "app"); // the app says when location couldn't tell two stores apart
+  if (!st.unsure) lockStore();
   lastHintFor = null;
 }
 window.shelfieUseItem = it => { try {
   it = it || {};
+  // A new order frees the store: a list that shares nothing with the one in hand, or any item once the last order is done.
+  const incoming = Array.isArray(it.queue) ? [it, ...it.queue] : [];
+  const newOrder = incoming.length ? !order.length || !incoming.some(x => order.some(o => sameItem(o.name, cleanName(x.name || ""))))
+    : !order.some(o => !o.status) && !(order[current] && sameItem(order[current].name, cleanName(it.name || "")));
+  if (newOrder) unlockStore();
   if (it.store) storeFromShelfie(it.store);
   if (Array.isArray(it.queue)) {
     // The whole walk from Shelfie, in store order: this item first, then the rest.
@@ -2369,7 +2406,7 @@ function nextItem() {
   const i = n >= 0 ? n : first; if (i >= 0) { selectItem(i); return true; }
   return false;
 }
-$("listClear").onclick = () => { if (!confirm("Clear this order list?")) return; order = []; current = -1; saveOrder(); drawList(); };
+$("listClear").onclick = () => { if (!confirm("Clear this order list?")) return; order = []; current = -1; saveOrder(); drawList(); unlockStore(); };
 drawList();
 try { if (localStorage.getItem("ss-mini")) setMini(true); } catch {}
 // Reloaded mid-shop? Bring back the item you were on, with its picture and aisle.
@@ -2403,7 +2440,7 @@ $("shotInput").onchange = async e => {
       if (list) {
         const found = parseOrderList(r);
         // A list that shares nothing with the saved one is a NEW order: drop the old one so its items stop coming back.
-        if (!added && order.length && !found.some(it => order.some(o => sameItem(o.name, it.name)))) { order = []; current = -1; }
+        if (!added && order.length && !found.some(it => order.some(o => sameItem(o.name, it.name)))) { order = []; current = -1; unlockStore(); }
         // Screenshots of a long list overlap when you scroll: skip items already on it.
         for (const it of found) {
           const have = order.find(o => sameItem(o.name, it.name));
