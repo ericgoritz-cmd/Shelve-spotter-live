@@ -184,9 +184,9 @@ input[type=file] { display: none; }
 <div class="start" id="start">
   <div>
     <h1>Shelf <span>Spotter</span> Live</h1>
-    <p>One item at a time. Tap <b>Order screenshot</b> and pick the screenshot of the item from your order (or type the name). Then hold the phone about a foot from the shelf edge and sweep slowly along the price tags. Your phone buzzes when it finds the tag.</p>
-    <button class="btn tag" id="startBtn" type="button">Start camera</button>
-    <button class="btn" id="startAskBtn" type="button" style="margin-top:10px">Start camera and ask AI where it is</button>
+    <p>One item at a time. Tap <b>Order screenshot</b> and pick the screenshot of the item from your order (or type the name). Then open the camera, point it at the shelf, hold still and tap <b>Ask AI</b>.</p>
+    <button class="btn tag" id="startBtn" type="button">Open camera for AI</button>
+    <button class="btn" id="startAskBtn" type="button" style="margin-top:10px" hidden>Start camera and ask AI where it is</button>
     <p class="detail" style="margin-top:6px;font-size:.85rem">Standing back from a full shelf? Ask AI looks at the whole shot for this item.</p>
     <p class="detail" id="startNote" style="margin-top:14px"></p>
     <p class="detail" style="margin-top:10px;font-size:.8rem;color:#8d9a95">Scan photos are kept to help Shelf Spotter get better.</p>
@@ -1010,6 +1010,9 @@ async function checkSaved() {
 // The server keeps the original private and reads every store and product detail (never customer details).
 const fileUrl = f => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(f); });
 async function sendShot(file, c) {
+  // Dec 26 (Eric: "we can't have it pull the screenshot. It's just got to take the image and only the image and the words"):
+  // whole screenshots no longer go up from here. Shelfie's app sends only each item's cut-out for Haiku to read.
+  return;
   if (!sb || !sbUser) return;
   try {
     let image = await fileUrl(file);
@@ -1046,7 +1049,7 @@ $("startBtn").onclick = async () => {
     try { if (track.getCapabilities && track.getCapabilities().focusMode?.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
     $("start").hidden = true; $("pauseBtn").hidden = false; $("aiBtn").hidden = false;
     try { wake = await navigator.wakeLock?.request("screen"); } catch {}
-    running = true; loop();
+    running = true; startPrep(); loop();
   } catch (e) {
     $("startNote").textContent = "Couldn't open the camera. Allow camera access for this site in Chrome, then tap Start again.";
   }
@@ -1150,7 +1153,7 @@ async function shrinkJpeg(src) {
 const SCANQ = "ss-scan-queue";
 const loadScanQ = () => { try { return JSON.parse(localStorage.getItem(SCANQ) || "[]") || []; } catch { return []; } };
 function saveScanQ(q) {
-  q = q.slice(-40);
+  q = q.slice(-200); // finds are small now that full photos wait in file storage
   for (let i = 0; i < 4; i++) { try { localStorage.setItem(SCANQ, JSON.stringify(q)); return; } catch { if (!q.length) return; for (const e of q) if (e.photo && !e.kept) { e.photo = null; break; } if (i === 2) q = q.slice(Math.ceil(q.length / 2)); } }
 }
 const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error("timeout")), ms))]);
@@ -1182,6 +1185,7 @@ async function logScan(r) {
     const review = row.review === "pending";
     const keep = why => { saveScanQ(loadScanQ().concat({ id, day, row, photo: r.photo ? smallPhoto(r.photo) : null, at: Date.now() }));
       if (review) savedNote(why); return id; };
+    if (r.serverId && sb && sbUser) return fillScan(r, row, review);
     if (!sb || !sbUser) return keep("Saved on this phone for review. It goes up once you're signed in.");
     if (r.photo) row.photo_path = photoPath(id, day);
     try { const { error } = await within(sb.from("scans").insert(row), 12000); if (error && error.code !== "23505") throw error; }
@@ -1197,6 +1201,48 @@ async function logScan(r) {
     return id;
   } catch { return null; }
 }
+const SAVED_NOTE = "Saved for review";
+// Dec 26 (Eric's go: "the read and the save's got to happen at the same time"): Ask AI now saves the find on the
+// server in the same trip as the read, with the photo the AI saw. The phone only adds its part (the box on the whole
+// frame, the words it read, the full photo). Anything that can't go now waits on this phone and goes later.
+async function fillRow(id, patch) { const { error } = await within(sb.rpc("shelfie_scan_fill", { p_id: id, p_row: patch }), 12000); if (error) throw error; }
+// Dec 26 (Eric: "I want to make sure that it does retry"): the FULL photo waits in this phone's file storage
+// (IndexedDB, room for big photos) until Supabase has it. It's tried every 45 s and when the signal comes back,
+// after a 3-minute head start for the first upload, and only removed once it's in. Never dropped for space.
+const PHOTO_DB = "ss-photo-wait";
+function photoDb() { return new Promise((ok, no) => { try { const r = indexedDB.open(PHOTO_DB, 1); r.onupgradeneeded = () => r.result.createObjectStore("p", { keyPath: "id" });
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); } catch (e) { no(e); } }); }
+async function photoPut(rec) { const db = await photoDb(); await new Promise((ok, no) => { const t = db.transaction("p", "readwrite"); t.objectStore("p").put(rec); t.oncomplete = ok; t.onerror = () => no(t.error); }); db.close(); }
+async function photoDel(id) { const db = await photoDb(); await new Promise((ok) => { const t = db.transaction("p", "readwrite"); t.objectStore("p").delete(id); t.oncomplete = ok; t.onerror = ok; }); db.close(); }
+async function photoAll() { const db = await photoDb(); const all = await new Promise((ok) => { const q = db.transaction("p").objectStore("p").getAll(); q.onsuccess = () => ok(q.result || []); q.onerror = () => ok([]); }); db.close(); return all; }
+let flushingPhotos = false;
+async function flushPhotos() {
+  if (!sb || !sbUser || flushingPhotos || aiBusy) return; flushingPhotos = true;
+  try {
+    for (const e of await photoAll()) {
+      if (Date.now() - e.at < 180e3) continue; // the first upload's own try gets 3 minutes
+      try { await sendPhoto(e.path, e.blob); await fillRow(e.id, { photo_path: e.path }); await photoDel(e.id); }
+      catch { break; } // no signal yet: try again later
+    }
+  } catch {} finally { flushingPhotos = false; }
+}
+setInterval(flushPhotos, 45000); window.addEventListener("online", () => setTimeout(flushPhotos, 1500)); setTimeout(flushPhotos, 5000);
+async function fillScan(r, row, review) {
+  const id = r.serverId, day = new Date().toISOString().slice(0, 10);
+  const patch = { found: row.found, matched: row.matched, box: row.box, frame_w: row.frame_w, frame_h: row.frame_h, ocr: row.ocr, local_best: row.local_best, ai: row.ai };
+  try { await fillRow(id, patch); } catch { saveScanQ(loadScanQ().concat({ id, day, kind: "fill", patch, at: Date.now() })); }
+  if (review) savedNote(SAVED_NOTE);
+  if (r.photo) (async () => { // the full photo replaces the server's small copy once it's up
+    const path = photoPath(id, day);
+    let blob = null; try { blob = await within(fullJpeg(r.full || r.photo), 8000); } catch {}
+    if (!blob) try { blob = await within(shrinkJpeg(r.photo), 8000); } catch {}
+    if (!blob) return; // the server's copy of the shelf shot stays the photo
+    let kept = false; try { await photoPut({ id, path, blob, at: Date.now() }); kept = true; } catch {}
+    try { await sendPhoto(path, blob); await fillRow(id, { photo_path: path }); if (kept) await photoDel(id); }
+    catch { if (!kept) { const u = smallPhoto(r.photo); if (u) saveScanQ(loadScanQ().concat({ id, day, kind: "photo", path, photo: u, fill: true, at: Date.now() })); } }
+  })();
+  return id;
+}
 async function markScan(scanP, verdict) {
   const id = await scanP; if (!id) return;
   const q = loadScanQ(), e = q.find(x => x.id === id && !x.kind);
@@ -1211,7 +1257,8 @@ async function flushScans() {
   if (!sb || !sbUser || flushingScans || aiBusy || !loadScanQ().length) return; flushingScans = true; let sent = 0;
   try {
     for (const e of loadScanQ()) {
-      if (e.kind === "photo") { await sendPhoto(e.path, urlBlob(e.photo)); }
+      if (e.kind === "photo") { if (e.hold && Date.now() - e.at < 180e3) continue; await sendPhoto(e.path, urlBlob(e.photo)); if (e.fill) await fillRow(e.id, { photo_path: e.path }); }
+      else if (e.kind === "fill") await fillRow(e.id, e.patch);
       else if (e.kind === "mark") { const { error } = await within(sb.rpc("mark_scan", { p_id: e.id, p_verdict: e.mark }), 12000); if (error) throw error; }
       else {
         const row = Object.assign({}, e.row, { photo_path: e.photo ? photoPath(e.id, e.day) : null });
@@ -1356,6 +1403,16 @@ function savedNo() {
 // ---------- Ask AI (Supabase function "shelf-ai") ----------
 // Sends one camera frame + the item name to Claude (Haiku). The key stays in Supabase; only signed-in shoppers can use it.
 let aiBusy = false;
+// Dec 26 (Eric's go): while the camera opens, the server makes a short note for Opus and wakes up. No read taken.
+let prepNote = { key: "", note: "", p: null };
+function startPrep() {
+  const name = nameVal(), key = name + "|" + (storeKey() || "");
+  if (!sb || !sbUser || !name || prepNote.key === key) return;
+  prepNote = { key, note: "", p: null };
+  const me = prepNote;
+  me.p = sb.functions.invoke("shelf-ai", { body: { mode: "prep", item: name.slice(0, 200), store: storeKey() || "", item_key: itemKey(name) || "" } })
+    .then(({ data }) => { if (data && typeof data.note === "string") me.note = data.note; return me.note; }).catch(() => "");
+}
 $("aiBtn").onclick = async () => {
   if (aiBusy) return;
   const name = nameVal();
@@ -1406,7 +1463,14 @@ $("aiBtn").onclick = async () => {
     if (jpeg.length > 200000) jpeg = small.toDataURL("image/jpeg", 0.55);
     const tEnc = performance.now();
     const slowT = setTimeout(() => { if (aiBusy && $("state").textContent === "Asking AI") $("detail").innerHTML += "<br><small>Slow connection, still sending…</small>"; }, 8000);
-    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: ask, image: jpeg } }); clearTimeout(slowT);
+    // Dec 26: the server saves the find with the read; this is what it needs for that.
+    // The note made ahead (wait at most 1.5 s for one already on its way).
+    if (prepNote.key !== name + "|" + (storeKey() || "")) startPrep();
+    const note = prepNote.note || (prepNote.p ? await Promise.race([prepNote.p, new Promise(r => setTimeout(() => r(""), 1500))]) : "");
+    const saveMeta = { id: newId(), item: name.slice(0, 200), item_key: itemKey(name) || null, store: storeKey() || null, aisle: shotLoc && shotLoc.aisle ? String(shotLoc.aisle).slice(0, 20) : null,
+      store_unsure: !!storeKey() && typeof storeSure === "function" && !storeSure(), app_version: APP_VERSION,
+      frame: [c.width, c.height], sent: [small.width, small.height], strip: Math.round((typeof strip === "number" ? strip : 0) * small.width / send.width) };
+    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: ask, image: jpeg, save: saveMeta, note: note || undefined } }); clearTimeout(slowT);
     const tBack = performance.now(), st = data && data.timing || null;
     const timing = { prep_ms: Math.round(tPrep - tTap), encode_ms: Math.round(tEnc - tPrep), call_ms: Math.round(tBack - tEnc),
       net_ms: st && st.server_ms != null ? Math.round(tBack - tEnc - st.server_ms) : null, sent_kb: Math.round(jpeg.length * 0.75 / 1024),
@@ -1462,7 +1526,7 @@ $("aiBtn").onclick = async () => {
       const scanP = (async () => {
         let ocr = null; try { const d = await within(recognize(c, "11"), 6000); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
         // A brand box is not a find: saved as not found, with no item box, so "Found here before" never brings it back.
-        return logScan({ method: "ai", found: !!data.found && !brandOnly, item: name, matched: ai.where, box: brandOnly ? null : aiBox, photo: c, full, W: c.width, H: c.height, ai, local_best: lb, ocr });
+        return logScan({ serverId: data.saved && data.scan_id ? data.scan_id : null, method: "ai", found: !!data.found && !brandOnly, item: name, matched: ai.where, box: brandOnly ? null : aiBox, photo: c, full, W: c.width, H: c.height, ai, local_best: lb, ocr });
       })();
       if (data.found && !unsure) {
         // Save the spot with no questions: the shelf height comes from the AI's look at this photo
@@ -1539,7 +1603,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-22-brand1"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-26-t1"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -1723,7 +1787,10 @@ const QUICK_GUESS = false; // PARKED (Eric, Dec 18 call: "Pull the whole Haiku g
 let looping = false, colorStreak = 0, lastTop = null, frameOcr = null;
 const boxIoU = (a, b) => { const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])), iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
   const i = ix * iy; return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i || 1); };
+// Dec 26 (Eric's go): the pan pre-checks (reading tags while you sweep) are off. The camera waits for Ask AI.
+const PAN_CHECKS = false; // true brings the sweep back
 async function loop() {
+  if (!PAN_CHECKS) { if (running && !paused) setState("scan", "Hold still and tap", "Point at the shelf, hold still, and tap Ask AI."); return; }
   if (looping) return; looping = true;
   try {
     while (running && !paused) {
