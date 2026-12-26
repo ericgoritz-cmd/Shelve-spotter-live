@@ -1010,6 +1010,9 @@ async function checkSaved() {
 // The server keeps the original private and reads every store and product detail (never customer details).
 const fileUrl = f => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(f); });
 async function sendShot(file, c) {
+  // Dec 26 (Eric: "we can't have it pull the screenshot. It's just got to take the image and only the image and the words"):
+  // whole screenshots no longer go up from here. Shelfie's app sends only each item's cut-out for Haiku to read.
+  return;
   if (!sb || !sbUser) return;
   try {
     let image = await fileUrl(file);
