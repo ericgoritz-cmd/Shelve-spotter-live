@@ -1215,11 +1215,22 @@ function photoDb() { return new Promise((ok, no) => { try { const r = indexedDB.
 async function photoPut(rec) { const db = await photoDb(); await new Promise((ok, no) => { const t = db.transaction("p", "readwrite"); t.objectStore("p").put(rec); t.oncomplete = ok; t.onerror = () => no(t.error); }); db.close(); }
 async function photoDel(id) { const db = await photoDb(); await new Promise((ok) => { const t = db.transaction("p", "readwrite"); t.objectStore("p").delete(id); t.oncomplete = ok; t.onerror = ok; }); db.close(); }
 async function photoAll() { const db = await photoDb(); const all = await new Promise((ok) => { const q = db.transaction("p").objectStore("p").getAll(); q.onsuccess = () => ok(q.result || []); q.onerror = () => ok([]); }); db.close(); return all; }
+// 0.9.6 app (Dec 26, Eric: "It should just be batch to be sent"): inside the Shelfie app, the full photo is handed
+// to the app itself, which sends every waiting photo from any screen (every 45 s and when the signal comes back)
+// and deletes each only once Supabase has it. In a plain browser this page keeps doing it, as below.
+const NATIVE_PHOTOS = (window.ShelfiePhotos && typeof window.ShelfiePhotos.keep === "function") ? window.ShelfiePhotos : null;
+function nativeQuiet(ms) { try { if (NATIVE_PHOTOS) NATIVE_PHOTOS.quiet(ms); } catch {} }
+function blobB64(blob) { return new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result || "")); r.onerror = () => ok(""); r.readAsDataURL(blob); }); }
+async function nativeKeep(e) { // true once the app has it on the phone
+  if (!NATIVE_PHOTOS) return false;
+  try { const b = await blobB64(e.blob); return !!b && NATIVE_PHOTOS.keep(e.id, e.path, b, e.at || Date.now()) === true; } catch { return false; }
+}
 let flushingPhotos = false;
 async function flushPhotos() {
   if (!sb || !sbUser || flushingPhotos || aiBusy) return; flushingPhotos = true;
   try {
     for (const e of await photoAll()) {
+      if (NATIVE_PHOTOS && await nativeKeep(e)) { await photoDel(e.id); continue; } // the app sends it from now on
       if (Date.now() - e.at < 180e3) continue; // the first upload's own try gets 3 minutes
       try { await sendPhoto(e.path, e.blob); await fillRow(e.id, { photo_path: e.path }); await photoDel(e.id); }
       catch { break; } // no signal yet: try again later
@@ -1237,8 +1248,10 @@ async function fillScan(r, row, review) {
     let blob = null; try { blob = await within(fullJpeg(r.full || r.photo), 8000); } catch {}
     if (!blob) try { blob = await within(shrinkJpeg(r.photo), 8000); } catch {}
     if (!blob) return; // the server's copy of the shelf shot stays the photo
-    let kept = false; try { await photoPut({ id, path, blob, at: Date.now() }); kept = true; } catch {}
-    try { await sendPhoto(path, blob); await fillRow(id, { photo_path: path }); if (kept) await photoDel(id); }
+    const at = Date.now();
+    const app = await nativeKeep({ id, path, blob, at }); // in the Shelfie app, the app keeps it and sends it from any screen
+    let kept = app; if (!app) try { await photoPut({ id, path, blob, at }); kept = true; } catch {}
+    try { await sendPhoto(path, blob); await fillRow(id, { photo_path: path }); if (app) { try { NATIVE_PHOTOS.done(id); } catch {} } else if (kept) await photoDel(id); }
     catch { if (!kept) { const u = smallPhoto(r.photo); if (u) saveScanQ(loadScanQ().concat({ id, day, kind: "photo", path, photo: u, fill: true, at: Date.now() })); } }
   })();
   return id;
@@ -1432,6 +1445,7 @@ $("aiBtn").onclick = async () => {
   }
   if (!video.videoWidth) return;
   aiBusy = true; paused = true; $("aiBtn").textContent = "Asking…";
+  nativeQuiet(30000); // the app holds its photo uploads while Ask AI has the signal
   // One frame at 1568px (the most detail Claude uses), so small or half-hidden cans are still readable.
   const tTap = performance.now(); // speed work: time each step of a find (saved with the scan, nothing shown)
   const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 1568 / Math.max(vw, vh));
@@ -1544,6 +1558,7 @@ $("aiBtn").onclick = async () => {
     }
   } catch (e) { setState("stop", "AI couldn't help", esc(String(e && e.message || e))); }
   aiBusy = false; $("aiBtn").textContent = "Ask AI where it is";
+  nativeQuiet(0);
   $("pauseBtn").hidden = true; $("resumeBtn").textContent = "Keep scanning"; $("resumeBtn").hidden = false;
   if (aiFound) {
     const d = $("detail");
@@ -1603,7 +1618,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-26-t1"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-26-t2"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
