@@ -45,6 +45,9 @@ input[type=file] { display: none; }
 #tick { position: fixed; left: 50%; top: 42%; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; background: #3ddc84; color: #0d1210;
   font: 900 76px/120px system-ui, sans-serif; text-align: center; pointer-events: none; opacity: 0; transform: scale(.6); transition: opacity .15s, transform .15s; z-index: 30; }
 #tick.on { opacity: 1; transform: scale(1); }
+#pulseBox { position: absolute; border: 6px solid #ffd23f; border-radius: 6px; pointer-events: none; box-shadow: 0 0 18px 4px rgba(255,210,63,.85); animation: boxpulse 1.2s ease-in-out infinite; }
+#pulseBox[hidden] { display: none; }
+@keyframes boxpulse { 0%, 100% { opacity: 1; box-shadow: 0 0 22px 6px rgba(255,210,63,.95); } 50% { opacity: .35; box-shadow: 0 0 4px 1px rgba(255,210,63,.3); } }
 @media (prefers-reduced-motion: no-preference) { .dot.scan { animation: pulse 1s infinite; } @keyframes pulse { 50% { opacity: .3; } } }
 .detail { font-size: .95rem; color: #d9e2de; margin: 0; }
 .detail q { color: var(--tag); font-weight: 700; }
@@ -98,6 +101,7 @@ input[type=file] { display: none; }
   <video id="video" playsinline muted autoplay></video>
   <canvas id="frozen"></canvas>
   <canvas id="overlay"></canvas>
+  <div id="pulseBox" hidden></div>
   <div id="zoneBand" class="zone" hidden><span>Look here first</span></div>
 </div>
 
@@ -734,6 +738,7 @@ function chainHint(n) {
   return where ? "At " + $("store").value + ": " + where.charAt(0).toUpperCase() + where.slice(1) + "." : "";
 }
 try { $("store").value = localStorage.getItem("ss-store") || ""; $("branch").value = localStorage.getItem("ss-branch") || ""; } catch {}
+setTimeout(showLock, 0);
 $("store").onchange = () => { try { localStorage.setItem("ss-store", $("store").value); } catch {} storeStamp("you"); lastHintFor = null; };
 $("branch").oninput = () => { try { localStorage.setItem("ss-branch", $("branch").value); } catch {} storeStamp("you"); lastHintFor = null; };
 // Which store you're at (Eric, Dec 22 call: "let's make sure that we're in the correct store first"). The app sets it from where
@@ -741,7 +746,19 @@ $("branch").oninput = () => { try { localStorage.setItem("ss-branch", $("branch"
 // couldn't tell (two stores side by side), or the store is more than 3 hours old. Ask AI waits until then, so nothing saves to the wrong store.
 const STORE_FRESH_MS = 3 * 36e5;
 function storeStamp(src) { try { localStorage.setItem("ss-store-at", String(Date.now())); localStorage.setItem("ss-store-src", src); } catch {} }
+// Store lock (Eric, Dec 26: "once you start an order in one store and the store gets confirmed, that's where the store stays";
+// "there cannot be any way to switch stores while you're in an order"). Only a new order (or 4 idle hours) frees it.
+const STORE_LOCK = "ss-store-lock", LOCK_IDLE_MS = 4 * 36e5;
+function storeLock() { try { const l = JSON.parse(localStorage.getItem(STORE_LOCK) || "null"); if (l && l.store && Date.now() - l.at < LOCK_IDLE_MS) return l; } catch {} return null; }
+function showLock() { const l = storeLock(); $("store").disabled = $("branch").disabled = !!l;
+  if (l) { $("store").value = l.store; $("branch").value = l.branch || ""; } }
+function lockStore() { if (storeLock() || !$("store").value) return; let src = ""; try { src = localStorage.getItem("ss-store-src") || ""; } catch {}
+  if (src !== "app" && src !== "you") return;
+  try { localStorage.setItem(STORE_LOCK, JSON.stringify({ store: $("store").value, branch: $("branch").value, at: Date.now() })); } catch {} showLock(); }
+function touchLock() { const l = storeLock(); if (l) { l.at = Date.now(); try { localStorage.setItem(STORE_LOCK, JSON.stringify(l)); } catch {} } }
+function unlockStore() { try { localStorage.removeItem(STORE_LOCK); } catch {} showLock(); }
 function storeSure() {
+  if (storeLock()) return true;
   let at = 0, src = ""; try { at = +localStorage.getItem("ss-store-at") || 0; src = localStorage.getItem("ss-store-src") || ""; } catch {}
   return !!$("store").value && (src === "app" || src === "you") && Date.now() - at < STORE_FRESH_MS;
 }
@@ -1035,10 +1052,31 @@ try { $("itemName").value = cleanName(localStorage.getItem("ss-item") || ""); } 
 $("itemName").addEventListener("input", () => { try { localStorage.setItem("ss-item", nameVal()); } catch {} });
 
 // ---------- Camera ----------
+// Camera size (Eric, Dec 24 call: "Okay, bump that up."): ask for 4K video (about 8 MP) so the saved shelf photo is sharp
+// enough to read small label words like "No Sugar Added". Ask AI still gets the same small copy, so its speed and cost don't change.
+// If 4K won't open, or the preview can't keep up (under 12 frames a second), it drops back to HD on this phone and remembers that.
+const CAM_HD_KEY = "ss-cam-hd";
+let camFps = null;
+const camHD = () => { try { return localStorage.getItem(CAM_HD_KEY) === "1"; } catch { return false; } };
+const camAsk = hd => ({ audio: false, video: { facingMode: { ideal: "environment" },
+  ...(hd ? { width: { ideal: 1920 }, height: { ideal: 1080 } } : { width: { ideal: 3840 }, height: { ideal: 2160 } }) } });
+async function openCamera() {
+  if (camHD()) return navigator.mediaDevices.getUserMedia(camAsk(true));
+  try { return await navigator.mediaDevices.getUserMedia(camAsk(false)); }
+  catch { return navigator.mediaDevices.getUserMedia(camAsk(true)); }
+}
+async function checkSmooth() {
+  if (camHD() || !video.requestVideoFrameCallback || video.videoWidth * video.videoHeight <= 2.2e6) return;
+  await new Promise(r => setTimeout(r, 1500)); // let it settle first
+  let n = 0; const t0 = performance.now();
+  await new Promise(res => { const tick = () => { n++; if (performance.now() - t0 < 2000) video.requestVideoFrameCallback(tick); else res(); };
+    video.requestVideoFrameCallback(tick); setTimeout(res, 3000); });
+  camFps = Math.round(n / ((performance.now() - t0) / 1000));
+  if (camFps < 12) { try { localStorage.setItem(CAM_HD_KEY, "1"); } catch {} camRestartAt = 0; restartCamera(); }
+}
 $("startBtn").onclick = async () => {
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false,
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    stream = await openCamera();
     video.srcObject = stream; await video.play();
     track = stream.getVideoTracks()[0];
     try { const caps = track.getCapabilities ? track.getCapabilities() : {}; if (caps.torch) $("torchBtn").hidden = false;
@@ -1046,7 +1084,7 @@ $("startBtn").onclick = async () => {
     try { if (track.getCapabilities && track.getCapabilities().focusMode?.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
     $("start").hidden = true; $("pauseBtn").hidden = false; $("aiBtn").hidden = false;
     try { wake = await navigator.wakeLock?.request("screen"); } catch {}
-    running = true; loop();
+    running = true; loop(); checkSmooth();
   } catch (e) {
     $("startNote").textContent = "Couldn't open the camera. Allow camera access for this site in Chrome, then tap Start again.";
   }
@@ -1071,8 +1109,7 @@ async function restartCamera() {
   camRestarting = true; camRestartAt = Date.now();
   try {
     try { if (stream) stream.getTracks().forEach(t => t.stop()); } catch {}
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false,
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    stream = await openCamera();
     video.srcObject = stream; await video.play();
     track = stream.getVideoTracks()[0];
     try { if (track.getCapabilities && track.getCapabilities().focusMode?.includes("continuous")) await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch {}
@@ -1128,8 +1165,8 @@ function ocrLite(ws) {
 // Shrink a frame to a JPEG of about 100-200 KB.
 // The photo store takes files up to PHOTO_MAX (300 KB until its limit is raised; then 2500000 here).
 const PHOTO_MAX = 2500000;
-async function fullJpeg(src) { // the frame at its own size, best quality that fits
-  for (const qy of [0.9, 0.8, 0.7, 0.6]) { const b = await new Promise(res => src.toBlob(res, "image/jpeg", qy)); if (b && b.size <= PHOTO_MAX) return b; }
+async function fullJpeg(src) { // the frame at its own size, best quality that fits (4K frames may need 0.5)
+  for (const qy of [0.9, 0.8, 0.7, 0.6, 0.5]) { const b = await new Promise(res => src.toBlob(res, "image/jpeg", qy)); if (b && b.size <= PHOTO_MAX) return b; }
   return null;
 }
 async function shrinkJpeg(src) {
@@ -1169,12 +1206,24 @@ const photoPath = (id, day) => sbUser.id + "/" + day + "/" + id + ".jpg";
 const aiQuiet = async () => { for (let i = 0; i < 240 && aiBusy; i++) await new Promise(r => setTimeout(r, 500)); };
 async function sendPhoto(path, blob) { await aiQuiet(); const { error } = await within(sb.storage.from("scan-photos").upload(path, blob, { contentType: "image/jpeg", upsert: false }), blob.size > 400000 ? 90000 : 30000);
   if (error && !/exist|duplicate/i.test(error.message || "")) throw error; }
+// Full-size photos wait on the phone (IndexedDB, which can hold them) until they land; no time limit (Dec 26).
+const fullDb = () => new Promise((ok, no) => { const q = indexedDB.open("ss-full", 1); q.onupgradeneeded = () => q.result.createObjectStore("p"); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+async function fullIdb(mode, fn) { const db = await fullDb(); return new Promise((ok, no) => { const t = db.transaction("p", mode), q = fn(t.objectStore("p")); let r;
+  if (q) q.onsuccess = () => { r = q.result; }; t.oncomplete = () => { db.close(); ok(r); }; t.onerror = t.onabort = () => { db.close(); no(t.error); }; }); }
+const fullPut = (id, v) => fullIdb("readwrite", s => s.put(v, id)), fullDel = id => fullIdb("readwrite", s => s.delete(id)), fullAll = () => fullIdb("readonly", s => s.getAll());
+const fullSending = new Set();
+const bufOf = b => b.arrayBuffer ? b.arrayBuffer() : new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsArrayBuffer(b); });
+async function sendFull(id, path, blob) {
+  if (fullSending.has(id)) return false; fullSending.add(id);
+  try { await sendPhoto(path, blob); try { await fullDel(id); } catch {} return true; } catch { return false; } finally { fullSending.delete(id); }
+}
 async function logScan(r) {
   try {
     const id = newId(), day = new Date().toISOString().slice(0, 10);
     let ocr = r.ocr ? { w: ocrLite(r.ocr.w), tw: ocrLite(r.ocr.tw) } : null;
     if (ocr && JSON.stringify(ocr).length > 50000) ocr.tw = ocr.tw.slice(0, 80), ocr.w = ocr.w.slice(0, 120);
     const box = Array.isArray(r.box) && r.box.length === 4 && r.box.every(Number.isFinite) ? r.box.map(v => Math.round(v)) : null;
+    if (storeSure()) { lockStore(); touchLock(); }
     const row = { id, app_version: APP_VERSION, store: storeKey() || null, item: r.item.slice(0, 200), item_key: itemKey(r.item) || null,
       method: r.method, found: r.found !== false, score: Number.isFinite(r.score) ? r.score : null, matched: (r.matched || "").slice(0, 200) || null, box,
       frame_w: r.W || null, frame_h: r.H || null, ai: r.ai || null, local_best: r.local_best || null, ocr, photo_path: null,
@@ -1186,13 +1235,20 @@ async function logScan(r) {
     if (r.photo) row.photo_path = photoPath(id, day);
     try { const { error } = await within(sb.from("scans").insert(row), 12000); if (error && error.code !== "23505") throw error; }
     catch { row.photo_path = null; return keep("Saved on this phone for review. It goes up when there's signal."); }
-    if (review) savedNote("Saved for review");
-    if (r.photo) (async () => { // the photo follows; if it can't go now, a small copy waits on the phone
-      try { // the whole frame first, for reading again later; the smaller copy only if that one won't go
-        const full = r.full || r.photo; let sentFull = false;
-        try { const fb = await within(fullJpeg(full), 8000); if (fb) { await sendPhoto(row.photo_path, fb); sentFull = true; } } catch {}
-        if (!sentFull) { const blob = await within(shrinkJpeg(r.photo), 8000); if (!blob) throw 0; await sendPhoto(row.photo_path, blob); } }
-      catch { const u = smallPhoto(r.photo); if (u) saveScanQ(loadScanQ().concat({ id, day, kind: "photo", path: row.photo_path, photo: u, at: Date.now() })); }
+    if (review) savedNote(r.photo ? "Waiting to send the photo" : "Saved");
+    if (r.photo) (async () => { // the photo follows; a small copy waits on the phone first, in case the upload gets cut off (Dec 25)
+      const backup = smallPhoto(r.photo);
+      if (backup) saveScanQ(loadScanQ().concat({ id, day, kind: "photo", path: row.photo_path, photo: backup, at: Date.now(), hold: true }));
+      const dropBackup = () => saveScanQ(loadScanQ().filter(x => !(x.id === id && x.kind === "photo")));
+      const full = r.full || r.photo; let fb = null;
+      try { fb = await fullJpeg(full); } catch {} // the whole frame, however long it takes to make
+      if (fb) {
+        let kept = false; try { await fullPut(id, { id, path: row.photo_path, buf: await bufOf(fb), at: Date.now() }); kept = true; dropBackup(); } catch {}
+        if (await sendFull(id, row.photo_path, fb)) { if (review) savedNote("Saved"); return; }
+        if (kept) { savedNote("Full photo waiting to send"); return; } // flushScans keeps trying until it lands
+      }
+      try { const blob = await within(shrinkJpeg(r.photo), 8000); if (!blob) throw 0; await sendPhoto(row.photo_path, blob); dropBackup(); if (review) savedNote("Saved"); }
+      catch { if (backup) { const q = loadScanQ(), e = q.find(x => x.id === id && x.kind === "photo"); if (e) { e.hold = false; saveScanQ(q); } } savedNote("Photo waiting to send"); }
     })();
     return id;
   } catch { return null; }
@@ -1208,10 +1264,12 @@ async function markScan(scanP, verdict) {
 // Send what's waiting on this phone, oldest first. Stops at the first thing that can't go, and tries again later.
 let flushingScans = false;
 async function flushScans() {
-  if (!sb || !sbUser || flushingScans || aiBusy || !loadScanQ().length) return; flushingScans = true; let sent = 0;
+  if (!sb || !sbUser || flushingScans || aiBusy) return; flushingScans = true; let sent = 0;
+  try { for (const e of (await fullAll()) || []) { if (Date.now() - e.at > 14 * 864e5) { await fullDel(e.id); continue; } if (aiBusy) break; await sendFull(e.id, e.path, new Blob([e.buf], { type: "image/jpeg" })); } } catch {}
+  if (!loadScanQ().length) { flushingScans = false; return; }
   try {
     for (const e of loadScanQ()) {
-      if (e.kind === "photo") { await sendPhoto(e.path, urlBlob(e.photo)); }
+      if (e.kind === "photo") { if (e.hold && Date.now() - e.at < 600e3) continue; await sendPhoto(e.path, urlBlob(e.photo)); }
       else if (e.kind === "mark") { const { error } = await within(sb.rpc("mark_scan", { p_id: e.id, p_verdict: e.mark }), 12000); if (error) throw error; }
       else {
         const row = Object.assign({}, e.row, { photo_path: e.photo ? photoPath(e.id, e.day) : null });
@@ -1356,16 +1414,34 @@ function savedNo() {
 // ---------- Ask AI (Supabase function "shelf-ai") ----------
 // Sends one camera frame + the item name to Claude (Haiku). The key stays in Supabase; only signed-in shoppers can use it.
 let aiBusy = false;
+// Get ready ahead (Eric, Dec 25: "Build that too"): as soon as an item is picked, the server fetches Kroger's picture and the brand rule
+// and wakes up, so Ask AI only has to send the shelf photo.
+let prep = null; // { name, at, p: promise, data }
+function prepNow(name) {
+  if (!name || !sb || !sbUser || (prep && prep.name === name && Date.now() - prep.at < 600e3)) return;
+  const me = { name, at: Date.now(), data: null };
+  me.p = sb.functions.invoke("shelf-pull", { body: { mode: "prep", item: name.slice(0, 160) } })
+    .then(r => { me.data = r.error || !r.data || r.data.error ? null : r.data; return me.data; }).catch(() => null);
+  // Saved spot (Eric, Dec 26: "Leave it on my copy."): where this item was found and confirmed at this store before, fetched ahead.
+  me.store = storeKey();
+  me.spotP = me.store ? sb.functions.invoke("saved-find", { body: { mode: "spot", store: me.store, item_key: itemKey(name), item: name } })
+    .then(r => { me.spot = !r.error && r.data && r.data.has && r.data.where ? r.data : null; return me.spot; }).catch(() => null) : Promise.resolve(null);
+  prep = me;
+}
+setInterval(() => { try { prepNow(nameVal()); } catch {} }, 1000);
 $("aiBtn").onclick = async () => {
   if (aiBusy) return;
   const name = nameVal();
   if (!name) { setState("", "Add the item", "Type the item name first, then tap Ask AI."); return; }
   if (!sb) { setState("stop", "AI not ready", "Couldn't reach Supabase. Check your signal and reload."); return; }
   if (!sbUser) { setState("stop", "Sign in first", "Ask AI is for signed-in shoppers. Tap Save spot, then sign in at the bottom."); return; }
-  if (!storeSure()) { askStore(); return; }
+  // Eric's try copy (Dec 24): a find also runs off a home shelf with no store picked; it just saves nothing then.
+  // Dec 25 (Eric: "it's got to be automatic"): every find saves to the store the app or bubble gives, no question.
+  // When that store isn't confirmed (over 3 hours old, or a guess between stores side by side) it still saves, tagged for the review page.
+  const atStore = !!storeKey(), storeUnsure = atStore && !storeSure();
   // A saved find for this item at this store comes first (unless the shopper just said it's not there).
   const sk = savedKey();
-  if (sk && savedHas[sk] === true && savedSkip !== sk) {
+  if (false && atStore && sk && savedHas[sk] === true && savedSkip !== sk) { // Dec 26: the saved-spot look below replaces showing the old photo here
     aiBusy = true; paused = true; $("aiBtn").textContent = "Checking…";
     setState("scan", "Checking saved finds", "This item was found here before. Loading that shelf photo…");
     const how = await savedShow(name);
@@ -1386,7 +1462,7 @@ $("aiBtn").onclick = async () => {
   const t0 = Date.now();
   try {
     // Put the order's product picture in a strip on the left, so the AI can match colours and shape, not just words.
-    const pi = $("bigImg"), hasPic = !$("pic").hidden && pi.complete && pi.naturalWidth > 0;
+    const pi = $("bigImg"), hasPic = false; // the Kroger picture now goes to the AI on its own (Dec 24), so no strip
     let send = c, strip = 0;
     if (hasPic) {
       strip = Math.round(c.width * 0.22);
@@ -1400,17 +1476,89 @@ $("aiBtn").onclick = async () => {
       ? name.slice(0, 60) + ". White strip at left = the product. Find it in the shelf photo. Found if any part shows. Add \"box\":[l,t,r,b] in % of whole image."
       : name.slice(0, 80) + ". May be half hidden; check back rows. Found if any part shows. Add \"box\":[left,top,right,bottom] in % of photo.") + look;
     // Ask AI gets a small copy so it goes up fast (about the size of the old saved photo); the whole frame is saved after.
-    let small = send; const sk2 = Math.min(1, 1280 / Math.max(send.width, send.height));
+    let small = send; const sk2 = Math.min(1, 1000 / Math.max(send.width, send.height)); // step 1 only needs the shelf: ~1000 px (Dec 24 speed test)
     if (sk2 < 1) { small = document.createElement("canvas"); small.width = Math.round(send.width * sk2); small.height = Math.round(send.height * sk2); small.getContext("2d").drawImage(send, 0, 0, small.width, small.height); }
     const tPrep = performance.now(); let jpeg = small.toDataURL("image/jpeg", 0.7);
     if (jpeg.length > 200000) jpeg = small.toDataURL("image/jpeg", 0.55);
     const tEnc = performance.now();
     const slowT = setTimeout(() => { if (aiBusy && $("state").textContent === "Asking AI") $("detail").innerHTML += "<br><small>Slow connection, still sending…</small>"; }, 8000);
-    const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: ask, image: jpeg } }); clearTimeout(slowT);
+    // Sonnet shelf, Haiku box (Eric, Dec 24 call: "Yeah, go ahead and build it."). Only this try copy does it; Ask AI elsewhere is unchanged.
+    // Step 1: Sonnet looks at a small copy of the shelf photo and marks the shelf area. The server adds Kroger's own product picture when Kroger
+    //         lists the item, and the name-brand rule for name brands. Step 2: Haiku reads one full-sharpness crop of that area, cut here from the 4K frame,
+    //         and boxes the item or says not found. No shelf number and no guesses.
+    const hint = { ...(shotLoc || {}), price: shotPrice || 0 };
+    // The order screenshot's product picture goes to the AI first (Eric, Dec 25: "Use the order picture"); Kroger's picture is the backup.
+    let orderRef = "";
+    try { const op = $("bigImg");
+      if (!$("pic").hidden && op.complete && op.naturalWidth > 0) {
+        const k3 = Math.min(1, 600 / Math.max(op.naturalWidth, op.naturalHeight)), oc = document.createElement("canvas");
+        oc.width = Math.max(1, Math.round(op.naturalWidth * k3)); oc.height = Math.max(1, Math.round(op.naturalHeight * k3));
+        oc.getContext("2d").drawImage(op, 0, 0, oc.width, oc.height); orderRef = oc.toDataURL("image/jpeg", 0.85).replace(/^data:image\/\w+;base64,/, "");
+      } } catch { orderRef = ""; }
+    // The ready-ahead answer for this item, if it came back (or is about to: wait up to 3 s for one already on its way).
+    let pre = null;
+    if (prep && prep.name === name && Date.now() - prep.at < 600e3) pre = prep.data || await Promise.race([prep.p, new Promise(r => setTimeout(() => r(null), 3000))]);
+    const preBody = pre ? { prepped: true, kroger_ref: pre.ref || undefined, ref_name: pre.ref_name || undefined, name_brand: !!pre.name_brand } : {};
+    // Saved spot first (Eric, Dec 26 call): Haiku, quick, on the shelf photo with the saved directions; a tight close-up confirms it.
+    // Not there, or not sure: the full search below, with no second read.
+    let spot = null, spotPass = undefined, spotTry = null;
+    if (prep && prep.name === name && prep.store === storeKey() && savedSkip !== sk) spot = prep.spot || await Promise.race([prep.spotP, new Promise(r => setTimeout(() => r(null), 1500))]);
+    let data = null, error = null;
+    if (spot) {
+      setState("scan", "Checking the saved spot", "Found here before: " + esc(spot.where) + ". Looking there first…");
+      const tS = performance.now(); let jS = c.toDataURL("image/jpeg", 0.7); if (jS.length > 700000) jS = c.toDataURL("image/jpeg", 0.55);
+      try { const rS = await sb.functions.invoke("shelf-pull", { body: { mode: "spot", item: name.slice(0, 160), image: jS, price: shotPrice || 0, where: spot.where, order_ref: orderRef || undefined, name_brand: !!(pre && pre.name_brand) } });
+        const dS = rS.error || !rS.data ? null : rS.data;
+        if (dS && (dS.error || dS.out_of_reads)) { data = dS; error = rS.error; }
+        else if (dS) {
+          spotPass = dS.pass;
+          spotTry = { ms: Math.round(performance.now() - tS), found: !!dS.found, conf: dS.confidence || null, server: dS.timing || null, where: spot.where };
+          if (dS.found && Array.isArray(dS.box)) {
+            const d2 = await closeLook({ ...dS, area: dS.box, ref_kind: orderRef ? "order" : null, name_brand: !!(pre && pre.name_brand) }, true);
+            spotTry.close = d2.pull;
+            if (d2.found) data = { ...d2, model: "haiku spot", spot: spotTry };
+          }
+        } } catch {}
+    }
+    if (!data) {
+      if (spot) setState("scan", "Asking AI", "Not at the saved spot. Looking at the whole shelf for " + q(name) + "…");
+      ({ data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", item: name.slice(0, 160), image: jpeg, price: shotPrice || 0, order_ref: orderRef || undefined, pass: spotPass, ...preBody } }));
+      if (!error && data && !data.error && !data.out_of_reads) data = await closeLook(data);
+      if (data && spotTry) data.spot = spotTry;
+    }
+    clearTimeout(slowT);
+    async function closeLook(d1, fromSpot) {
+      const X = v => v * c.width / 100, Y = v => v * c.height / 100;
+      const base = { model: "sonnet+haiku", reads_left: d1.reads_left, ref_name: d1.ref_name || null, ref_kind: d1.ref_kind || null, prepped: !!pre, name_brand: !!d1.name_brand, where: d1.where, shelf: null };
+      const a = Array.isArray(d1.area) ? d1.area : Array.isArray(d1.box) ? d1.box : null;
+      if (!a) return { ...base, found: false, timing: d1.timing, tip: "It couldn't tell where to look. Try again a step closer.", pull: "no area" };
+      let x0 = Math.max(0, X(a[0])), x1 = Math.min(c.width, X(a[2])), y0 = Math.max(0, Y(a[1])), y1 = Math.min(c.height, Y(a[3]));
+      if (x1 - x0 < 8 || y1 - y0 < 8) return { ...base, found: false, timing: d1.timing, tip: "It couldn't tell where to look. Try again a step closer.", pull: "no area" };
+      const pw = fromSpot ? (x1 - x0) * 1.2 + c.width * 0.02 : (x1 - x0) * 0.06, ph = fromSpot ? (y1 - y0) * 1.2 + c.height * 0.02 : Math.max((y1 - y0) * 0.3, c.height * 0.02); // a spot box is one item: a wider close-up
+      x0 = Math.max(0, x0 - pw); x1 = Math.min(c.width, x1 + pw); y0 = Math.max(0, y0 - ph); y1 = Math.min(c.height, y1 + ph);
+      // One crop of that area from the full 4K frame, at most 1568 px on its long side.
+      const kf = full.width / c.width, fx0 = x0 * kf, fy0 = y0 * kf, fw = (x1 - x0) * kf, fh = (y1 - y0) * kf;
+      const z = Math.min(1, 1568 / Math.max(fw, fh)), cc = document.createElement("canvas");
+      cc.width = Math.round(fw * z); cc.height = Math.round(fh * z);
+      cc.getContext("2d").drawImage(full, fx0, fy0, fw, fh, 0, 0, cc.width, cc.height);
+      let img2 = cc.toDataURL("image/jpeg", 0.9); if (img2.length > 1200000) img2 = cc.toDataURL("image/jpeg", 0.75);
+      setState("scan", "Looking closer", "Reading that shelf up close…");
+      const t2 = performance.now(); let d2 = null;
+      try { const r2 = await sb.functions.invoke("shelf-pull", { body: { mode: "close", item: name.slice(0, 160), image: img2, price: shotPrice || 0, pass: d1.pass, ref: orderRef || (pre && pre.ref) || d1.ref || undefined, ref_kind: orderRef ? "order" : "kroger", name_brand: !!d1.name_brand, fast: !!fromSpot } });
+        d2 = r2.error || !r2.data || r2.data.error ? null : r2.data; } catch {}
+      const timing = { ...(d1.timing || {}), close: { ms: Math.round(performance.now() - t2), crop: [cc.width, cc.height], server: d2 && d2.timing || null } };
+      if (!d2) return { ...base, found: false, timing, tip: "The close-up didn't come back. Try again.", pull: "close failed" };
+      if (d2.found && Array.isArray(d2.box)) {
+        const bb = d2.box; // % of the crop back to % of the photo
+        return { ...base, timing, found: true, confidence: d2.confidence, where: d2.where || d1.where, read: d2.read, pull: "found",
+          box: [(x0 + bb[0] / 100 * (x1 - x0)) / c.width * 100, (y0 + bb[1] / 100 * (y1 - y0)) / c.height * 100, (x0 + bb[2] / 100 * (x1 - x0)) / c.width * 100, (y0 + bb[3] / 100 * (y1 - y0)) / c.height * 100] };
+      }
+      return { ...base, timing, found: false, read: d2.read, tip: "Not found in this shot. Try another section of the shelf.", pull: "not found" };
+    }
     const tBack = performance.now(), st = data && data.timing || null;
     const timing = { prep_ms: Math.round(tPrep - tTap), encode_ms: Math.round(tEnc - tPrep), call_ms: Math.round(tBack - tEnc),
       net_ms: st && st.server_ms != null ? Math.round(tBack - tEnc - st.server_ms) : null, sent_kb: Math.round(jpeg.length * 0.75 / 1024),
-      cam: [vw, vh], sent: [send.width, send.height], strip: !!hasPic, server: st };
+      cam: [vw, vh], cam_fps: camFps, cam_hd: camHD(), sent: [send.width, send.height], strip: !!hasPic, server: st };
     let err = data && data.error;
     if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
@@ -1425,6 +1573,18 @@ $("aiBtn").onclick = async () => {
     const left = data && data.reads_left != null ? " · " + data.reads_left + " free AI read" + (data.reads_left === 1 ? "" : "s") + " left" : "";
     if (data && data.out_of_reads) setState("stop", "Out of free AI reads", "You've used all 50 of your free AI reads. Scanning with the camera still works.");
     else if (err) setState("stop", "AI couldn't help", esc(err));
+    else if (data.empty && Array.isArray(data.box)) {
+      // Pull 2 saw the item's tag with an empty slot: this is its spot, but it looks sold out.
+      const b = data.box.map(Number); grab.width = c.width; grab.height = c.height;
+      const W = send.width, X = v => Math.max(0, v * W / 100 - strip);
+      if (X(b[2]) > 0) drawBoxes(c, { box: [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100], color: "#ff9f1c" }, true, "ITS SPOT, LOOKS EMPTY", 8);
+      setState("warn", "This is its spot, but it looks empty", "<q>" + esc(data.where || "Here") + "</q>" + (data.read ? "<br>Tag: " + esc(data.read) : "") + "<br><small>Answered in " + secs + "s" + left + "</small>"); }
+    else if (data.probably) {
+      // Not sure which jar: shade the one shelf from the order line, the stretch in front of you.
+      const b = data.probably.map(Number); grab.width = c.width; grab.height = c.height;
+      const W = send.width, X = v => Math.max(0, v * W / 100 - strip);
+      if (X(b[2]) > 0) drawBoxes(c, { box: [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100], color: "#ff9f1c" }, true, "PROBABLY AROUND HERE", 8);
+      setState("warn", "Probably around here", "<q>" + esc(data.where || "On this shelf") + "</q><br>Look along this shelf for it." + "<br><small>Answered in " + secs + "s" + left + "</small>"); }
     else if (brandOk && (!data.found || lowConf)) {
       // Brand box (Eric, Dec 22 call): it can't find the exact one, or isn't sure it's the exact one, but it sees the brand.
       // All of that brand's products get one blue box. Nothing is saved as found, and it stays on the list.
@@ -1449,16 +1609,18 @@ $("aiBtn").onclick = async () => {
         grab.width = c.width; grab.height = c.height;
         const W = send.width, X = v => Math.max(0, v * W / 100 - strip); // whole-image % back to the shelf photo
         if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, true, "SHELFIE THINKS IT'S HERE", 8); }
-      } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + left + "</small>"); }
-    else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Answered in " + secs + "s" + (data.model ? " · " + esc(String(data.model).replace(/^claude-|-[\d-]+$/g, "")) : "") + left + "</small>");
+      } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Found in " + secs + " seconds" + left + "</small>"); }
+    else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Took " + secs + " seconds" + left + "</small>");
     const tShown = performance.now(); // the answer is on screen
-    if (!err && data) {
+    if (!err && data && !atStore) savedNote("Not saved: no store picked");
+    if (!err && data && atStore) {
       // Log it (it waits in the review queue), with the words on this frame so the local matcher can be replayed on it later.
       const lb = lastLocal && lastLocal.name === name && Date.now() - lastLocal.at < 120e3 ? { score: lastLocal.score, text: lastLocal.text } : null;
       const ai = { found: !!data.found, where: String(data.where || "").slice(0, 120), shelf: data.shelf || null, confidence: data.confidence || null,
         tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic, stop: data.stop || null, partial: !!data.partial, reads_left: data.reads_left ?? null, unsure: !!unsure,
         second_look: data.second_look || null, timing: { ...timing, total_ms: Math.round(tShown - tTap) },
-        brand: brandName || null, brand_box: bb, brand_only: brandOnly };
+        brand: brandName || null, brand_box: bb, brand_only: brandOnly,
+        store_unsure: storeUnsure, double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint, ref: data.ref_kind || null, prepped: !!data.prepped }, spot: data.spot || null };
       const scanP = (async () => {
         let ocr = null; try { const d = await within(recognize(c, "11"), 6000); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
         // A brand box is not a find: saved as not found, with no item box, so "Found here before" never brings it back.
@@ -1476,7 +1638,8 @@ $("aiBtn").onclick = async () => {
         lastFind = { scanP, name, at: Date.now(), ai: true, auto, idx: current, box: aiBox, snap: c }; clearTimeout(prevTimer); prevFind = null; $("undoBtn").textContent = "Wrong item"; $("undoBtn").hidden = false; if (aiBox) learnFromAI(c, aiBox, name, scanP);
         markCurrent("found");
         aiFound = { saved: !!auto, lv };
-      }
+      } else if (data.found && unsure && aiBox) // sh7: a box the AI isn't sure of. Leaving Find it without a tap counts it as found (Eric, Dec 27)
+        aiUnsureUp = { scanP, name, box: aiBox, snap: c, idx: current, lv: aiLevel(data.shelf, aiBox, c.height), where: String(data.where || "").slice(0, 50) };
     }
   } catch (e) { setState("stop", "AI couldn't help", esc(String(e && e.message || e))); }
   aiBusy = false; $("aiBtn").textContent = "Ask AI where it is";
@@ -1488,8 +1651,32 @@ $("aiBtn").onclick = async () => {
     if (order.some(it => !it.status)) { $("resumeBtn").textContent = "Next item"; d.innerHTML += nextLine(); autoNext(); }
     aiFound = null;
   }
+  if (document.hidden) setTimeout(leftWithoutTap); // the answer came while Find it was in the background
 };
-let aiFound = null;
+let aiFound = null, aiUnsureUp = null;
+// sh7 (Eric, Dec 27 call): "if I don't select found it or anything like that, just assume that it was found. And then we're
+// gonna move on to the next... when I go back to the bubble and click there, I want a fresh screen."
+// Leaving Find it with an Ask AI box up and no tap: a sure find was already saved, so it just moves on; an unsure box is saved
+// like a Found it tap, noted "left without a tap" (it stays in the review list). Then the screen goes back to a clean camera
+// on the next item. With no box up, nothing is saved, but the screen still comes back clean.
+function leftWithoutTap() {
+  if (aiBusy) return; // still waiting on the AI: this runs again when the answer lands
+  const u = aiUnsureUp; aiUnsureUp = null;
+  if (u && u.idx === current && frozen.style.display === "block" && sameItem(u.name, nameVal()) && !(order[current] && order[current].status)) {
+    let auto = null;
+    if (storeKey()) {
+      const ok = saveSpot("found", { aisle: shotLoc && shotLoc.aisle || "", zone: shotCold ? "Cooler" : "", level: u.lv, note: "left without a tap, AI unsure: " + u.where });
+      if (ok) { auto = lastAuto; finishAuto(u.lv); }
+    }
+    lastFind = { scanP: u.scanP, name: u.name, at: Date.now(), ai: true, auto, idx: current, box: u.box, snap: u.snap, left: true };
+    try { const q = JSON.parse(localStorage.getItem("ss-left-saves") || "[]"); q.push({ item: u.name, store: storeKey(), at: Date.now() }); localStorage.setItem("ss-left-saves", JSON.stringify(q.slice(-50))); } catch {}
+    markCurrent("found");
+  }
+  const r = $("resumeBtn");
+  if (frozen.style.display === "block" && !r.hidden && (r.textContent === "Next item" || r.textContent === "Keep scanning")) { autoMove = true; r.click(); autoMove = false; }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") leftWithoutTap(); });
+addEventListener("pagehide", () => leftWithoutTap());
 // The AI's shelf answer as Top / Middle / Low; when it says "unknown", the middle of its box in the photo decides.
 function aiLevel(shelf, box, h) {
   const s = String(shelf || "").toLowerCase();
@@ -1539,7 +1726,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-22-brand1"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-27-sh7"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -1994,7 +2181,8 @@ function reportFound(level) {
   const it = order[current]; if (!it || !it.sid) return;
   try { const f = JSON.parse(localStorage.getItem("ss-shelfie-found") || "[]"); f.push({ sid: it.sid, name: it.name, level: level || "", at: Date.now() }); localStorage.setItem("ss-shelfie-found", JSON.stringify(f.slice(-100))); } catch {}
 }
-window.shelfieTakeFound = () => { let f = "[]"; try { f = localStorage.getItem("ss-shelfie-found") || "[]"; localStorage.removeItem("ss-shelfie-found"); } catch {} return f; };
+window.shelfieTakeFound = () => { try { leftWithoutTap(); } catch {} let f = "[]"; // sh7: the app asks for this as Find it goes to the back, so a leave-save goes with it
+  try { f = localStorage.getItem("ss-shelfie-found") || "[]"; localStorage.removeItem("ss-shelfie-found"); } catch {} return f; };
 const q = t => "<q>" + esc(pretty(t)) + "</q>";
 function buzz(p) { const now = Date.now(); if (now - lastBuzz < 1500) return; lastBuzz = now; try { navigator.vibrate && navigator.vibrate(p); } catch {} }
 
@@ -2005,7 +2193,7 @@ function mapper() {
   const s = fit(W / fw, H / fh), ox = (W - fw * s) / 2, oy = (H - fh * s) / 2;
   return (x, y) => [x * s + ox, y * s + oy];
 }
-function clearOverlay() { const g = overlay.getContext("2d"); overlay.width = overlay.clientWidth * devicePixelRatio; overlay.height = overlay.clientHeight * devicePixelRatio; g.clearRect(0, 0, overlay.width, overlay.height); }
+function clearOverlay() { const pb = $("pulseBox"); if (pb) pb.hidden = true; const g = overlay.getContext("2d"); overlay.width = overlay.clientWidth * devicePixelRatio; overlay.height = overlay.clientHeight * devicePixelRatio; g.clearRect(0, 0, overlay.width, overlay.height); }
 function drawBoxes(snap, best, strong, label, pad) {
   clearOverlay();
   const g = overlay.getContext("2d"), d = devicePixelRatio; g.scale(d, d);
@@ -2014,6 +2202,10 @@ function drawBoxes(snap, best, strong, label, pad) {
   if (strong) { g.fillStyle = "rgba(0,0,0,.45)"; g.beginPath(); g.rect(0, 0, overlay.clientWidth, overlay.clientHeight); g.rect(x1, y0, x0 - x1, y1 - y0); g.fill("evenodd"); }
   const col = best.color || "#ffd23f";
   g.strokeStyle = col; g.lineWidth = strong ? 5 : 3; g.setLineDash(strong ? [] : [10, 8]); g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]);
+  // Eric, Dec 25: the found box pulses, brighter and dimmer, in yellow.
+  if (strong && !best.color) { const pb = $("pulseBox"); if (pb) { const L = Math.min(x0, x1), T = Math.min(y0, y1);
+    pb.style.left = (overlay.offsetLeft + L - 4) + "px"; pb.style.top = (overlay.offsetTop + T - 4) + "px";
+    pb.style.width = (Math.abs(x1 - x0) + 8) + "px"; pb.style.height = (Math.abs(y1 - y0) + 8) + "px"; pb.hidden = false; } }
   if (strong) {
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, a = 26, W = overlay.clientWidth, H = overlay.clientHeight;
     // The arrow sits where there's room around the box (above, below, left or right) and points AT the box.
@@ -2110,7 +2302,12 @@ $("itemName").addEventListener("input", () => { finishAuto(""); setPic(null); sh
 // Two Dasher screens are understood: one item's details, or the "To shop" list of the whole order.
 // The list becomes a checklist; tapping an item sets it up for scanning.
 const SIZE_RE = /\b\d+(\.\d+)?\s?(ml|l|oz|fl ?oz|ct|lb|lbs|g|kg|pk|pack|count)\b/i;
-const cleanName = t => t.replace(/\bt[e3]st\s*-?\s*it[e3](?:m|rn)\b\s*[-–—:]?\s*|\.(png|jpe?g|webp|heic)\b/gi, " ") // test screens / file names
+// Dec 27 (Eric's go: "Build it send it to me"): an order line's spot in front of the name stays out of it, as in Shelfie 0.9.7:
+// "Aisle 9 - Middle - R - Shelf 3 (from the bottom) 1 ct ...", "Bakery 6-L- Shelf 2 (from the bottom) 1ct ...", "Shelf 7 (from the bottom) 1ct ...".
+const FRONT_SPOT_NAME = /^\s*(?:(?:aisle\s*\d{1,3}|[A-Za-z][A-Za-z&' ]{2,20}?\s+\d{1,3}(?=\s*[-\u2013|]\s*(?:[LR]\b|left\b|right\b|middle\b|front\b|back\b|end\b|shelf\b|top\b|bottom\b)))\b\s*(?:[-\u2013|]\s*)?(?:(?:middle|front|back|end)\b\s*[-\u2013]?\s*)?(?:(?:[LR]|left|right)\b\s*[-\u2013]?\s*)?)?(?:(?:top|middle|bottom|eye(?:\s*level)?)\s*shel(?:f|ves)\b|shelf\s*0*\d{1,2}\b\s*(?:\(?\s*(?:from\s+)?(?:the\s+)?bottom\s*\)?)?)?\s*/i;
+const frontOff = t => { const m = FRONT_SPOT_NAME.exec(t || ""); if (!m || !m[0].trim() || m[0].length >= t.length) return t;
+  const rest = t.slice(m[0].length), c = /^\s*\d{1,2}\s*ct\b\.?\s*/i.exec(rest); return c && c[0].length < rest.length ? rest.slice(c[0].length) : rest; };
+const cleanName = t => frontOff(t).replace(/\bt[e3]st\s*-?\s*it[e3](?:m|rn)\b\s*[-–—:]?\s*|\.(png|jpe?g|webp|heic)\b/gi, " ") // test screens / file names
   .replace(/\s+/g, " ").replace(/(\d)0z\b/gi, "$1 oz").replace(/(\d)oz\b/gi, "$1 oz").replace(/\bfloz\b/gi, "fl oz")
   .replace(/\(\s+/g, "(").replace(/\s+\)/g, ")").trim();
 async function readImage(file) {
@@ -2196,6 +2393,7 @@ const CHAINS = [[/fry|kroger|smith|king soop|ralph|qfc|fred meyer|dillon/i, "Fry
   [/family dollar/i, "Family Dollar"], [/walgreen/i, "Walgreens"], [/\bcvs\b/i, "CVS"], [/circle k|gas|chevron|shell|quiktrip|qt\b|maverik|76\b/i, "Circle K / gas station"]];
 function storeFromShelfie(st) {
   if (!st || !(st.name || st.chain)) return;
+  if (storeLock()) { showLock(); return; } // in an order: the store stays put
   const words = (st.name || "") + " " + (st.chain || "");
   const chain = (CHAINS.find(([re]) => re.test(words)) || [null, "Other"])[1];
   // Which one: the part of the store's name after the chain ("Fry's Food And Drug - Sahuarita" -> Sahuarita),
@@ -2208,10 +2406,16 @@ function storeFromShelfie(st) {
   $("store").value = chain; $("branch").value = branch;
   try { localStorage.setItem("ss-store", chain); localStorage.setItem("ss-branch", branch); } catch {}
   storeStamp(st.unsure ? "unsure" : "app"); // the app says when location couldn't tell two stores apart
+  if (!st.unsure) lockStore();
   lastHintFor = null;
 }
 window.shelfieUseItem = it => { try {
   it = it || {};
+  // A new order frees the store: a list that shares nothing with the one in hand, or any item once the last order is done.
+  const incoming = Array.isArray(it.queue) ? [it, ...it.queue] : [];
+  const newOrder = incoming.length ? !order.length || !incoming.some(x => order.some(o => sameItem(o.name, cleanName(x.name || ""))))
+    : !order.some(o => !o.status) && !(order[current] && sameItem(order[current].name, cleanName(it.name || "")));
+  if (newOrder) unlockStore();
   if (it.store) storeFromShelfie(it.store);
   if (Array.isArray(it.queue)) {
     // The whole walk from Shelfie, in store order: this item first, then the rest.
@@ -2263,7 +2467,7 @@ function nextItem() {
   const i = n >= 0 ? n : first; if (i >= 0) { selectItem(i); return true; }
   return false;
 }
-$("listClear").onclick = () => { if (!confirm("Clear this order list?")) return; order = []; current = -1; saveOrder(); drawList(); };
+$("listClear").onclick = () => { if (!confirm("Clear this order list?")) return; order = []; current = -1; saveOrder(); drawList(); unlockStore(); };
 drawList();
 try { if (localStorage.getItem("ss-mini")) setMini(true); } catch {}
 // Reloaded mid-shop? Bring back the item you were on, with its picture and aisle.
@@ -2297,7 +2501,7 @@ $("shotInput").onchange = async e => {
       if (list) {
         const found = parseOrderList(r);
         // A list that shares nothing with the saved one is a NEW order: drop the old one so its items stop coming back.
-        if (!added && order.length && !found.some(it => order.some(o => sameItem(o.name, it.name)))) { order = []; current = -1; }
+        if (!added && order.length && !found.some(it => order.some(o => sameItem(o.name, it.name)))) { order = []; current = -1; unlockStore(); }
         // Screenshots of a long list overlap when you scroll: skip items already on it.
         for (const it of found) {
           const have = order.find(o => sameItem(o.name, it.name));
