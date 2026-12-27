@@ -1638,7 +1638,8 @@ $("aiBtn").onclick = async () => {
         lastFind = { scanP, name, at: Date.now(), ai: true, auto, idx: current, box: aiBox, snap: c }; clearTimeout(prevTimer); prevFind = null; $("undoBtn").textContent = "Wrong item"; $("undoBtn").hidden = false; if (aiBox) learnFromAI(c, aiBox, name, scanP);
         markCurrent("found");
         aiFound = { saved: !!auto, lv };
-      }
+      } else if (data.found && unsure && aiBox) // sh7: a box the AI isn't sure of. Leaving Find it without a tap counts it as found (Eric, Dec 27)
+        aiUnsureUp = { scanP, name, box: aiBox, snap: c, idx: current, lv: aiLevel(data.shelf, aiBox, c.height), where: String(data.where || "").slice(0, 50) };
     }
   } catch (e) { setState("stop", "AI couldn't help", esc(String(e && e.message || e))); }
   aiBusy = false; $("aiBtn").textContent = "Ask AI where it is";
@@ -1650,8 +1651,32 @@ $("aiBtn").onclick = async () => {
     if (order.some(it => !it.status)) { $("resumeBtn").textContent = "Next item"; d.innerHTML += nextLine(); autoNext(); }
     aiFound = null;
   }
+  if (document.hidden) setTimeout(leftWithoutTap); // the answer came while Find it was in the background
 };
-let aiFound = null;
+let aiFound = null, aiUnsureUp = null;
+// sh7 (Eric, Dec 27 call): "if I don't select found it or anything like that, just assume that it was found. And then we're
+// gonna move on to the next... when I go back to the bubble and click there, I want a fresh screen."
+// Leaving Find it with an Ask AI box up and no tap: a sure find was already saved, so it just moves on; an unsure box is saved
+// like a Found it tap, noted "left without a tap" (it stays in the review list). Then the screen goes back to a clean camera
+// on the next item. With no box up, nothing is saved, but the screen still comes back clean.
+function leftWithoutTap() {
+  if (aiBusy) return; // still waiting on the AI: this runs again when the answer lands
+  const u = aiUnsureUp; aiUnsureUp = null;
+  if (u && u.idx === current && frozen.style.display === "block" && sameItem(u.name, nameVal()) && !(order[current] && order[current].status)) {
+    let auto = null;
+    if (storeKey()) {
+      const ok = saveSpot("found", { aisle: shotLoc && shotLoc.aisle || "", zone: shotCold ? "Cooler" : "", level: u.lv, note: "left without a tap, AI unsure: " + u.where });
+      if (ok) { auto = lastAuto; finishAuto(u.lv); }
+    }
+    lastFind = { scanP: u.scanP, name: u.name, at: Date.now(), ai: true, auto, idx: current, box: u.box, snap: u.snap, left: true };
+    try { const q = JSON.parse(localStorage.getItem("ss-left-saves") || "[]"); q.push({ item: u.name, store: storeKey(), at: Date.now() }); localStorage.setItem("ss-left-saves", JSON.stringify(q.slice(-50))); } catch {}
+    markCurrent("found");
+  }
+  const r = $("resumeBtn");
+  if (frozen.style.display === "block" && !r.hidden && (r.textContent === "Next item" || r.textContent === "Keep scanning")) { autoMove = true; r.click(); autoMove = false; }
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") leftWithoutTap(); });
+addEventListener("pagehide", () => leftWithoutTap());
 // The AI's shelf answer as Top / Middle / Low; when it says "unknown", the middle of its box in the photo decides.
 function aiLevel(shelf, box, h) {
   const s = String(shelf || "").toLowerCase();
@@ -1701,7 +1726,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-27-sh6"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-27-sh7"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -2156,7 +2181,8 @@ function reportFound(level) {
   const it = order[current]; if (!it || !it.sid) return;
   try { const f = JSON.parse(localStorage.getItem("ss-shelfie-found") || "[]"); f.push({ sid: it.sid, name: it.name, level: level || "", at: Date.now() }); localStorage.setItem("ss-shelfie-found", JSON.stringify(f.slice(-100))); } catch {}
 }
-window.shelfieTakeFound = () => { let f = "[]"; try { f = localStorage.getItem("ss-shelfie-found") || "[]"; localStorage.removeItem("ss-shelfie-found"); } catch {} return f; };
+window.shelfieTakeFound = () => { try { leftWithoutTap(); } catch {} let f = "[]"; // sh7: the app asks for this as Find it goes to the back, so a leave-save goes with it
+  try { f = localStorage.getItem("ss-shelfie-found") || "[]"; localStorage.removeItem("ss-shelfie-found"); } catch {} return f; };
 const q = t => "<q>" + esc(pretty(t)) + "</q>";
 function buzz(p) { const now = Date.now(); if (now - lastBuzz < 1500) return; lastBuzz = now; try { navigator.vibrate && navigator.vibrate(p); } catch {} }
 
