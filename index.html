@@ -1191,12 +1191,17 @@ async function logScan(r) {
     try { const { error } = await within(sb.from("scans").insert(row), 12000); if (error && error.code !== "23505") throw error; }
     catch { row.photo_path = null; return keep("Saved on this phone for review. It goes up when there's signal."); }
     if (review) savedNote("Saved for review");
-    if (r.photo) (async () => { // the photo follows; if it can't go now, a small copy waits on the phone
-      try { // the whole frame first, for reading again later; the smaller copy only if that one won't go
-        const full = r.full || r.photo; let sentFull = false;
-        try { const fb = await within(fullJpeg(full), 8000); if (fb) { await sendPhoto(row.photo_path, fb); sentFull = true; } } catch {}
-        if (!sentFull) { const blob = await within(shrinkJpeg(r.photo), 8000); if (!blob) throw 0; await sendPhoto(row.photo_path, blob); } }
-      catch { const u = smallPhoto(r.photo); if (u) saveScanQ(loadScanQ().concat({ id, day, kind: "photo", path: row.photo_path, photo: u, at: Date.now() })); }
+    if (r.photo) (async () => { // the full photo follows, made with no time limit, and waits on the phone until it's in (Dec 26)
+      const path = row.photo_path; let blob = null;
+      try { blob = await fullJpeg(r.full || r.photo); } catch {}
+      if (!blob) try { blob = await within(shrinkJpeg(r.photo), 8000); } catch {}
+      if (blob) {
+        const at = Date.now(), app = await nativeKeep({ id, path, blob, at }); // in the Shelfie app, the app keeps it and sends it from any screen
+        let kept = app; if (!app) try { await photoPut({ id, path, blob, at }); kept = true; } catch {}
+        try { await sendPhoto(path, blob); if (app) { try { NATIVE_PHOTOS.done(id); } catch {} } else if (kept) await photoDel(id); return; }
+        catch { if (kept) return; } // kept on the phone: sent later, every 45 s
+      }
+      const u = smallPhoto(r.photo); if (u) saveScanQ(loadScanQ().concat({ id, day, kind: "photo", path, photo: u, at: Date.now() }));
     })();
     return id;
   } catch { return null; }
@@ -1245,7 +1250,7 @@ async function fillScan(r, row, review) {
   if (review) savedNote(SAVED_NOTE);
   if (r.photo) (async () => { // the full photo replaces the server's small copy once it's up
     const path = photoPath(id, day);
-    let blob = null; try { blob = await within(fullJpeg(r.full || r.photo), 8000); } catch {}
+    let blob = null; try { blob = await fullJpeg(r.full || r.photo); } catch {} // no time limit: a busy phone just takes longer (Dec 26)
     if (!blob) try { blob = await within(shrinkJpeg(r.photo), 8000); } catch {}
     if (!blob) return; // the server's copy of the shelf shot stays the photo
     const at = Date.now();
@@ -1618,7 +1623,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-26-t2"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-26-t3"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
