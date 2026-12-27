@@ -1511,7 +1511,7 @@ $("aiBtn").onclick = async () => {
     if (spot) {
       setState("scan", "Checking the saved spot", "Found here before: " + esc(spot.where) + ". Looking there first…");
       const tS = performance.now(); let jS = c.toDataURL("image/jpeg", 0.7); if (jS.length > 700000) jS = c.toDataURL("image/jpeg", 0.55);
-      try { const rS = await sb.functions.invoke("shelf-pull", { body: { mode: "spot", item: name.slice(0, 160), image: jS, price: shotPrice || 0, where: spot.where, order_ref: orderRef || undefined, name_brand: !!(pre && pre.name_brand) } });
+      try { const rS = await sb.functions.invoke("shelf-pull", { body: { mode: "spot", price_hint: true, item: name.slice(0, 160), image: jS, price: shotPrice || 0, where: spot.where, order_ref: orderRef || undefined, name_brand: !!(pre && pre.name_brand) } });
         const dS = rS.error || !rS.data ? null : rS.data;
         if (dS && (dS.error || dS.out_of_reads)) { data = dS; error = rS.error; }
         else if (dS) {
@@ -1526,7 +1526,7 @@ $("aiBtn").onclick = async () => {
     }
     if (!data) {
       if (spot) setState("scan", "Asking AI", "Not at the saved spot. Looking at the whole shelf for " + q(name) + "…");
-      ({ data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", item: name.slice(0, 160), image: jpeg, price: shotPrice || 0, order_ref: orderRef || undefined, pass: spotPass, ...preBody } }));
+      ({ data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", price_hint: true, item: name.slice(0, 160), image: jpeg, price: shotPrice || 0, order_ref: orderRef || undefined, pass: spotPass, ...preBody } }));
       if (!error && data && !data.error && !data.out_of_reads) data = await closeLook(data);
       if (data && spotTry) data.spot = spotTry;
     }
@@ -1548,13 +1548,13 @@ $("aiBtn").onclick = async () => {
       let img2 = cc.toDataURL("image/jpeg", 0.9); if (img2.length > 1200000) img2 = cc.toDataURL("image/jpeg", 0.75);
       setState("scan", "Looking closer", "Reading that shelf up close…");
       const t2 = performance.now(); let d2 = null;
-      try { const r2 = await sb.functions.invoke("shelf-pull", { body: { mode: "close", item: name.slice(0, 160), image: img2, price: shotPrice || 0, pass: d1.pass, ref: orderRef || (pre && pre.ref) || d1.ref || undefined, ref_kind: orderRef ? "order" : "kroger", name_brand: !!d1.name_brand, fast: !!fromSpot } });
+      try { const r2 = await sb.functions.invoke("shelf-pull", { body: { mode: "close", price_hint: true, item: name.slice(0, 160), image: img2, price: shotPrice || 0, pass: d1.pass, ref: orderRef || (pre && pre.ref) || d1.ref || undefined, ref_kind: orderRef ? "order" : "kroger", name_brand: !!d1.name_brand, fast: !!fromSpot } });
         d2 = r2.error || !r2.data || r2.data.error ? null : r2.data; } catch {}
       const timing = { ...(d1.timing || {}), close: { ms: Math.round(performance.now() - t2), crop: [cc.width, cc.height], server: d2 && d2.timing || null } };
       if (!d2) return { ...base, found: false, timing, tip: "The close-up didn't come back. Try again.", pull: "close failed" };
       if (d2.found && Array.isArray(d2.box)) {
         const bb = d2.box; // % of the crop back to % of the photo
-        return { ...base, timing, found: true, confidence: d2.confidence, where: d2.where || d1.where, read: d2.read, pull: "found",
+        return { ...base, timing, found: true, confidence: d2.confidence, where: d2.where || d1.where, read: d2.read, pull: "found", tag_price: d2.tag_price || null,
           box: [(x0 + bb[0] / 100 * (x1 - x0)) / c.width * 100, (y0 + bb[1] / 100 * (y1 - y0)) / c.height * 100, (x0 + bb[2] / 100 * (x1 - x0)) / c.width * 100, (y0 + bb[3] / 100 * (y1 - y0)) / c.height * 100] };
       }
       return { ...base, timing, found: false, read: d2.read, tip: "Not found in this shot. Try another section of the shelf.", pull: "not found" };
@@ -1603,17 +1603,17 @@ $("aiBtn").onclick = async () => {
       if (b && b.every(v => v >= 0 && v <= 100) && b[2] > b[0] && b[3] > b[1]) {
         grab.width = c.width; grab.height = c.height;
         const W = send.width, X = v => Math.max(0, v * W / 100 - strip);
-        if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, true, "SHELFIE THINKS IT'S HERE", 8); } // Eric, Dec 19: every Ask AI find gets the tag and arrow
+        if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, true, "SHELFIE THINKS IT'S HERE" + confTag(data), 8); } // Eric, Dec 19: every Ask AI find gets the tag and arrow
       }
-      setState("warn", "AI isn't sure this is your item", "<q>" + esc(data.where || "Maybe here") + "</q><br>Check the label. If it's right, tap Save spot. If not, keep looking.<br><small>Answered in " + secs + "s" + left + "</small>"); }
+      setState("warn", "AI isn't sure this is your item", "<q>" + esc(data.where || "Maybe here") + "</q>" + priceNote(data) + "<br>Check the label. If it's right, tap Save spot. If not, keep looking.<br><small>Answered in " + secs + "s" + left + "</small>"); }
     else if (data.found) { buzz([150, 80, 150]);
       // The AI's rough spot, as percent of the photo. Drawn loose: it points you at the item, not a perfect outline.
       const b = Array.isArray(data.box) && data.box.length === 4 ? data.box.map(Number) : null;
       if (b && b.every(v => v >= 0 && v <= 100) && b[2] > b[0] && b[3] > b[1]) {
         grab.width = c.width; grab.height = c.height;
         const W = send.width, X = v => Math.max(0, v * W / 100 - strip); // whole-image % back to the shelf photo
-        if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, true, "SHELFIE THINKS IT'S HERE", 8); }
-      } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + (data.confidence ? " (" + esc(data.confidence) + " confidence)" : "") + "<br><small>Found in " + secs + " seconds" + left + "</small>"); }
+        if (X(b[2]) > 0) { aiBox = [X(b[0]), b[1] * c.height / 100, Math.min(c.width, X(b[2])), b[3] * c.height / 100]; drawBoxes(c, { box: aiBox }, true, "SHELFIE THINKS IT'S HERE" + confTag(data), 8); }
+      } setState("go", "AI: found it", "<q>" + esc(data.where || "In this shot") + "</q>" + priceNote(data) + "<br><small>Found in " + secs + " seconds" + left + "</small>"); }
     else setState("", "AI: not in this shot", esc(data.tip || "Try another section of the shelf.") + "<br><small>Took " + secs + " seconds" + left + "</small>");
     const tShown = performance.now(); // the answer is on screen
     if (!err && data && !atStore) savedNote("Not saved: no store picked");
@@ -1624,7 +1624,7 @@ $("aiBtn").onclick = async () => {
         tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic, stop: data.stop || null, partial: !!data.partial, reads_left: data.reads_left ?? null, unsure: !!unsure,
         second_look: data.second_look || null, timing: { ...timing, total_ms: Math.round(tShown - tTap) },
         brand: brandName || null, brand_box: bb, brand_only: brandOnly,
-        store_unsure: storeUnsure, double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint, ref: data.ref_kind || null, prepped: !!data.prepped }, spot: data.spot || null };
+        tag_price: data.tag_price || null, store_unsure: storeUnsure, double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint, ref: data.ref_kind || null, prepped: !!data.prepped }, spot: data.spot || null };
       const scanP = (async () => {
         let ocr = null; try { const d = await within(recognize(c, "11"), 6000); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
         // A brand box is not a find: saved as not found, with no item box, so "Found here before" never brings it back.
@@ -1658,6 +1658,13 @@ $("aiBtn").onclick = async () => {
   if (document.hidden) setTimeout(leftWithoutTap); // the answer came while Find it was in the background
 };
 let aiFound = null, aiUnsureUp = null;
+// sh9 (Eric, Dec 27 call: "we cannot think like a robot... read like a person"): one short word on the box for how sure the AI is,
+// and a short note when the shelf tag's price isn't the order's price. The price never stops a find.
+function confTag(d) { const c = String(d && d.confidence || "").toLowerCase(); return /^(high|medium|low)$/.test(c) ? " \u00b7 " + c.toUpperCase() : ""; }
+function priceNote(d) {
+  const t = parseFloat(String(d && d.tag_price || "").replace(/[^0-9.]/g, "")), o = +shotPrice || 0;
+  return t > 0 && o > 0 && Math.abs(t - o) >= 0.05 ? "<br>The tag says $" + t.toFixed(2) + ", the order says $" + o.toFixed(2) + "." : "";
+}
 // sh7 (Eric, Dec 27 call): "if I don't select found it or anything like that, just assume that it was found. And then we're
 // gonna move on to the next... when I go back to the bubble and click there, I want a fresh screen."
 // Leaving Find it with an Ask AI box up and no tap: a sure find was already saved, so it just moves on; an unsure box is saved
@@ -1730,7 +1737,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-27-sh8"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-27-sh9"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
