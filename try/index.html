@@ -748,7 +748,10 @@ const STORE_FRESH_MS = 3 * 36e5;
 function storeStamp(src) { try { localStorage.setItem("ss-store-at", String(Date.now())); localStorage.setItem("ss-store-src", src); } catch {} }
 // Store lock (Eric, Dec 26: "once you start an order in one store and the store gets confirmed, that's where the store stays";
 // "there cannot be any way to switch stores while you're in an order"). Only a new order (or 4 idle hours) frees it.
-const STORE_LOCK = "ss-store-lock", LOCK_IDLE_MS = 4 * 36e5;
+// sh8 (Eric, Dec 27 call: "You got to get that tighter"; "If you haven't touched the app in 10 minutes ... it pulls back in the
+// location. If you're not in a store, then it closes."): the lock also closes after 10 minutes with no touch, when the phone says
+// you've left the store, when a fresh location puts you at another store, and when an item comes in that isn't on the order.
+const STORE_LOCK = "ss-store-lock", LOCK_IDLE_MS = 10 * 6e4, FRESH_STORE_MS = 10 * 6e4;
 function storeLock() { try { const l = JSON.parse(localStorage.getItem(STORE_LOCK) || "null"); if (l && l.store && Date.now() - l.at < LOCK_IDLE_MS) return l; } catch {} return null; }
 function showLock() { const l = storeLock(); $("store").disabled = $("branch").disabled = !!l;
   if (l) { $("store").value = l.store; $("branch").value = l.branch || ""; } }
@@ -757,6 +760,7 @@ function lockStore() { if (storeLock() || !$("store").value) return; let src = "
   try { localStorage.setItem(STORE_LOCK, JSON.stringify({ store: $("store").value, branch: $("branch").value, at: Date.now() })); } catch {} showLock(); }
 function touchLock() { const l = storeLock(); if (l) { l.at = Date.now(); try { localStorage.setItem(STORE_LOCK, JSON.stringify(l)); } catch {} } }
 function unlockStore() { try { localStorage.removeItem(STORE_LOCK); } catch {} showLock(); }
+addEventListener("pointerdown", () => touchLock(), true); // sh8: any touch in Find it counts as using it
 function storeSure() {
   if (storeLock()) return true;
   let at = 0, src = ""; try { at = +localStorage.getItem("ss-store-at") || 0; src = localStorage.getItem("ss-store-src") || ""; } catch {}
@@ -1726,7 +1730,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-27-sh7"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-27-sh8"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -2305,7 +2309,13 @@ const SIZE_RE = /\b\d+(\.\d+)?\s?(ml|l|oz|fl ?oz|ct|lb|lbs|g|kg|pk|pack|count)\b
 // Dec 27 (Eric's go: "Build it send it to me"): an order line's spot in front of the name stays out of it, as in Shelfie 0.9.7:
 // "Aisle 9 - Middle - R - Shelf 3 (from the bottom) 1 ct ...", "Bakery 6-L- Shelf 2 (from the bottom) 1ct ...", "Shelf 7 (from the bottom) 1ct ...".
 const FRONT_SPOT_NAME = /^\s*(?:(?:aisle\s*\d{1,3}|[A-Za-z][A-Za-z&' ]{2,20}?\s+\d{1,3}(?=\s*[-\u2013|]\s*(?:[LR]\b|left\b|right\b|middle\b|front\b|back\b|end\b|shelf\b|top\b|bottom\b)))\b\s*(?:[-\u2013|]\s*)?(?:(?:middle|front|back|end)\b\s*[-\u2013]?\s*)?(?:(?:[LR]|left|right)\b\s*[-\u2013]?\s*)?)?(?:(?:top|middle|bottom|eye(?:\s*level)?)\s*shel(?:f|ves)\b|shelf\s*0*\d{1,2}\b\s*(?:\(?\s*(?:from\s+)?(?:the\s+)?bottom\s*\)?)?)?\s*/i;
-const frontOff = t => { const m = FRONT_SPOT_NAME.exec(t || ""); if (!m || !m[0].trim() || m[0].length >= t.length) return t;
+// sh8 (Eric, Dec 27 Sprouts run: "the first word that the AI reads has got to be the cleanest one"): a named section or a badge before
+// the count, "Bakery - Bread 1 ct Sprouts ...", "Back Wall -L- Shelf 3 (from the bottom) 2 ct ...", "Gluten-free 1 ct ...". Same rule as the app.
+const SECTION_PRE_NAME = /^(.{3,70}?)\s*\b\d{1,2}\s*ct\b\.?\s*/i, SECTION_WORDS_NAME = /\s[-\u2013|]|[-\u2013|]\s|\bshelf\b|\baisle\b/i,
+  FRONT_BADGE_NAME = /^(gluten[- ]?free|organic|new|sale|vegan|kosher|keto|non[- ]?gmo)$/i;
+const sectionOff = t => { const p = SECTION_PRE_NAME.exec(t || ""); if (!p) return t; const rest = t.slice(p[0].length);
+  return (SECTION_WORDS_NAME.test(p[1]) || FRONT_BADGE_NAME.test(p[1].trim())) && rest.trim().split(/\s+/).length >= 2 ? rest : t; };
+const frontOff = t => { const m = FRONT_SPOT_NAME.exec(t || ""); if (!m || !m[0].trim() || m[0].length >= t.length) return sectionOff(t);
   const rest = t.slice(m[0].length), c = /^\s*\d{1,2}\s*ct\b\.?\s*/i.exec(rest); return c && c[0].length < rest.length ? rest.slice(c[0].length) : rest; };
 const cleanName = t => frontOff(t).replace(/\bt[e3]st\s*-?\s*it[e3](?:m|rn)\b\s*[-–—:]?\s*|\.(png|jpe?g|webp|heic)\b/gi, " ") // test screens / file names
   .replace(/\s+/g, " ").replace(/(\d)0z\b/gi, "$1 oz").replace(/(\d)oz\b/gi, "$1 oz").replace(/\bfloz\b/gi, "fl oz")
@@ -2393,7 +2403,8 @@ const CHAINS = [[/fry|kroger|smith|king soop|ralph|qfc|fred meyer|dillon/i, "Fry
   [/family dollar/i, "Family Dollar"], [/walgreen/i, "Walgreens"], [/\bcvs\b/i, "CVS"], [/circle k|gas|chevron|shell|quiktrip|qt\b|maverik|76\b/i, "Circle K / gas station"]];
 function storeFromShelfie(st) {
   if (!st || !(st.name || st.chain)) return;
-  if (storeLock()) { showLock(); return; } // in an order: the store stays put
+  if (st.away) { // the phone says you're not at this store any more: the lock closes, and Ask AI asks which store first
+    unlockStore(); storeStamp("unsure"); lastHintFor = null; return; }
   const words = (st.name || "") + " " + (st.chain || "");
   const chain = (CHAINS.find(([re]) => re.test(words)) || [null, "Other"])[1];
   // Which one: the part of the store's name after the chain ("Fry's Food And Drug - Sahuarita" -> Sahuarita),
@@ -2403,6 +2414,12 @@ function storeFromShelfie(st) {
   const parts = (st.address || "").split(",").map(x => x.trim()).filter(Boolean);
   const town = parts.length > 1 ? parts[parts.length - 1] + " · " + parts[0] : parts[0] || "";
   const branch = (after || (chain === "Other" ? st.name : "") || town || "").trim().slice(0, 60);
+  const lk = storeLock(), fresh = !st.unsure && ((+st.at && Date.now() - +st.at < FRESH_STORE_MS) || (+st.here_at && Date.now() - +st.here_at < FRESH_STORE_MS));
+  if (lk) {
+    const same = chain === lk.store && (chain !== "Other" || branch.toLowerCase() === String(lk.branch || "").toLowerCase());
+    if (!(fresh && !same)) { showLock(); return; } // in an order: the store stays put
+    unlockStore(); // a fresh location puts you at another store
+  }
   $("store").value = chain; $("branch").value = branch;
   try { localStorage.setItem("ss-store", chain); localStorage.setItem("ss-branch", branch); } catch {}
   storeStamp(st.unsure ? "unsure" : "app"); // the app says when location couldn't tell two stores apart
@@ -2414,7 +2431,8 @@ window.shelfieUseItem = it => { try {
   // A new order frees the store: a list that shares nothing with the one in hand, or any item once the last order is done.
   const incoming = Array.isArray(it.queue) ? [it, ...it.queue] : [];
   const newOrder = incoming.length ? !order.length || !incoming.some(x => order.some(o => sameItem(o.name, cleanName(x.name || ""))))
-    : !order.some(o => !o.status) && !(order[current] && sameItem(order[current].name, cleanName(it.name || "")));
+    : (!order.some(o => !o.status) && !(order[current] && sameItem(order[current].name, cleanName(it.name || ""))))
+      || (!!it.name && !order.some(o => sameItem(o.name, cleanName(it.name || "")))); // sh8: an item that isn't on the order
   if (newOrder) unlockStore();
   if (it.store) storeFromShelfie(it.store);
   if (Array.isArray(it.queue)) {
