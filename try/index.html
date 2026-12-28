@@ -1511,7 +1511,7 @@ $("aiBtn").onclick = async () => {
     if (spot) {
       setState("scan", "Checking the saved spot", "Found here before: " + esc(spot.where) + ". Looking there first…");
       const tS = performance.now(); let jS = c.toDataURL("image/jpeg", 0.7); if (jS.length > 700000) jS = c.toDataURL("image/jpeg", 0.55);
-      try { const rS = await sb.functions.invoke("shelf-pull", { body: { mode: "spot", price_hint: true, item: name.slice(0, 160), image: jS, price: shotPrice || 0, where: spot.where, order_ref: orderRef || undefined, name_brand: !!(pre && pre.name_brand) } });
+      try { const rS = await sb.functions.invoke("shelf-pull", { body: { mode: "spot", price_hint: true, store_spot: spotWords() || undefined, item: name.slice(0, 160), image: jS, price: shotPrice || 0, where: spot.where, order_ref: orderRef || undefined, name_brand: !!(pre && pre.name_brand) } });
         const dS = rS.error || !rS.data ? null : rS.data;
         if (dS && (dS.error || dS.out_of_reads)) { data = dS; error = rS.error; }
         else if (dS) {
@@ -1526,7 +1526,7 @@ $("aiBtn").onclick = async () => {
     }
     if (!data) {
       if (spot) setState("scan", "Asking AI", "Not at the saved spot. Looking at the whole shelf for " + q(name) + "…");
-      ({ data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", price_hint: true, item: name.slice(0, 160), image: jpeg, price: shotPrice || 0, order_ref: orderRef || undefined, pass: spotPass, ...preBody } }));
+      ({ data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", price_hint: true, store_spot: spotWords() || undefined, item: name.slice(0, 160), image: jpeg, price: shotPrice || 0, order_ref: orderRef || undefined, pass: spotPass, ...preBody } }));
       if (!error && data && !data.error && !data.out_of_reads) data = await closeLook(data);
       if (data && spotTry) data.spot = spotTry;
     }
@@ -1548,7 +1548,7 @@ $("aiBtn").onclick = async () => {
       let img2 = cc.toDataURL("image/jpeg", 0.9); if (img2.length > 1200000) img2 = cc.toDataURL("image/jpeg", 0.75);
       setState("scan", "Looking closer", "Reading that shelf up close…");
       const t2 = performance.now(); let d2 = null;
-      try { const r2 = await sb.functions.invoke("shelf-pull", { body: { mode: "close", price_hint: true, item: name.slice(0, 160), image: img2, price: shotPrice || 0, pass: d1.pass, ref: orderRef || (pre && pre.ref) || d1.ref || undefined, ref_kind: orderRef ? "order" : "kroger", name_brand: !!d1.name_brand, fast: !!fromSpot } });
+      try { const r2 = await sb.functions.invoke("shelf-pull", { body: { mode: "close", price_hint: true, store_spot: spotWords() || undefined, item: name.slice(0, 160), image: img2, price: shotPrice || 0, pass: d1.pass, ref: orderRef || (pre && pre.ref) || d1.ref || undefined, ref_kind: orderRef ? "order" : "kroger", name_brand: !!d1.name_brand, fast: !!fromSpot } });
         d2 = r2.error || !r2.data || r2.data.error ? null : r2.data; } catch {}
       const timing = { ...(d1.timing || {}), close: { ms: Math.round(performance.now() - t2), crop: [cc.width, cc.height], server: d2 && d2.timing || null } };
       if (!d2) return { ...base, found: false, timing, tip: "The close-up didn't come back. Try again.", pull: "close failed" };
@@ -1624,7 +1624,7 @@ $("aiBtn").onclick = async () => {
         tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic, stop: data.stop || null, partial: !!data.partial, reads_left: data.reads_left ?? null, unsure: !!unsure,
         second_look: data.second_look || null, timing: { ...timing, total_ms: Math.round(tShown - tTap) },
         brand: brandName || null, brand_box: bb, brand_only: brandOnly,
-        tag_price: data.tag_price || null, store_unsure: storeUnsure, double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint, ref: data.ref_kind || null, prepped: !!data.prepped }, spot: data.spot || null };
+        tag_price: data.tag_price || null, store_spot: spotWords() || null, spot_from: shotLoc && shotLoc.kroger ? "kroger" : shotLoc ? "order" : null, store_unsure: storeUnsure, double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint, ref: data.ref_kind || null, prepped: !!data.prepped }, spot: data.spot || null };
       const scanP = (async () => {
         let ocr = null; try { const d = await within(recognize(c, "11"), 6000); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
         // A brand box is not a find: saved as not found, with no item box, so "Found here before" never brings it back.
@@ -1737,7 +1737,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-27-sh9"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-28-sh10"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -2397,10 +2397,61 @@ function useItem(it) {
   it.name = cleanName(it.name || ""); $("itemName").value = it.name; try { localStorage.setItem("ss-item", it.name); } catch {}
   setPic(it.pic || null);
   shotPrice = it.price || 0; shotSpirits = !!it.spirits; shotCold = !!it.cold; shotLoc = it.loc || null;
-  const L = shotLoc || {};
-  const chip = [L.aisle && "Aisle " + L.aisle, L.side, L.bay && "Bay " + L.bay, L.shelf && "Shelf " + L.shelf].filter(Boolean).join(" · ") || it.section || "";
-  $("aisle").hidden = !chip; $("aisle").textContent = chip;
+  showSpotChip(it.section || "");
   lastHintFor = null;
+  krogerFill(it.name, it.section || "");
+}
+// sh10 (Eric, Dec 28 call: Kroger's info should "help us find the information on the shelf"): at a Fry's / Kroger store, Find it asks
+// Kroger for the item's aisle, side, bay and shelf at that store, shows them, and tells Ask AI where to look. The order screenshot's
+// spot fills in whatever Kroger leaves out, and is used alone when Kroger has nothing.
+const sideWord = v => ({ l: "left", r: "right", left: "left", right: "right" })[String(v || "").trim().toLowerCase()] || "";
+function showSpotChip(section) {
+  const L = shotLoc || {};
+  const chip = [L.aisle && "Aisle " + L.aisle, sideWord(L.side) || L.side, L.bay && "Bay " + L.bay, L.shelf && "Shelf " + L.shelf].filter(Boolean).join(" · ") || section || "";
+  $("aisle").hidden = !chip; $("aisle").textContent = chip;
+}
+function spotWords() {
+  const L = shotLoc || {}; if (!L.aisle && !L.shelf) return "";
+  return [L.aisle && "aisle " + L.aisle, sideWord(L.side) && sideWord(L.side) + " side", L.bay && "bay " + L.bay, L.shelf && "shelf " + L.shelf + " from the floor"].filter(Boolean).join(", ");
+}
+const KROGER_FN = CONFIG.supabaseUrl + "/functions/v1/kroger", KROGER_DAYS = 7;
+const K_SIZE = /\b\d+(?:[.,]\d+)?\s*(?:fl\.?\s*oz|oz|ounces?|lbs?|pounds?|ct|count|pk|packs?|gal|gallons?|qt|quarts?|pt|pints?|ml|l|liters?|g|grams?|kg|dozen)\b\.?/gi;
+const kWords = t => (String(t || "").toLowerCase().replace(/&/g, " and ").match(/[a-z0-9]+/g) || []).filter(w => w.length > 1 && !/^(and|the|with|for|oz|of|ct|lb|pk|count)$/.test(w) && !/^\d+$/.test(w));
+async function krogerSpot(name) {
+  let ks = null; try { ks = JSON.parse(localStorage.getItem("ss-kroger-store") || "null"); } catch {}
+  if (!ks || $("store").value !== "Fry's / Kroger" || ks.branch !== $("branch").value) return null;
+  const key = ks.id + "|" + name.toLowerCase(); let cache = {};
+  try { cache = JSON.parse(localStorage.getItem("ss-kroger-spots") || "{}"); } catch {}
+  if (cache[key] && Date.now() - cache[key].t < KROGER_DAYS * 864e5) return cache[key].loc;
+  const plain = name.replace(K_SIZE, " ").replace(/[^A-Za-z0-9&' -]/g, " ").replace(/\s+/g, " ").trim(), words = plain.split(" ");
+  const want = [...new Set(kWords(name))], brand = kWords(words[0] || "")[0] || "";
+  let best = null, score = -1;
+  for (const q of [...new Set([plain, words.slice(0, 5).join(" "), words.slice(-3).join(" ")])].filter(q => q.length >= 3)) {
+    let products = [];
+    try { const r = await within(fetch(KROGER_FN + "?" + new URLSearchParams({ action: "aisle", store: ks.id, q }), { headers: { apikey: CONFIG.supabaseKey } }), 6000);
+      if (r.ok) products = (await r.json()).products || []; } catch {}
+    for (const x of products) {
+      const have = new Set(kWords((x.brand || "") + " " + (x.name || "")));
+      if (brand && !have.has(brand)) continue; // Kroger's pick has to be the brand on the order
+      const a = (x.aisles || []).find(a => { const n = parseInt(a.number, 10); return n >= 1 && n < 100; }); // real aisles only, not department codes
+      if (!a) continue;
+      const sc = want.filter(w => have.has(w) || have.has(w.replace(/s$/, ""))).length;
+      if (sc > score) { score = sc; best = { aisle: String(parseInt(a.number, 10)), side: sideWord(a.side), bay: String(a.bay || ""), shelf: String(a.shelf || "") }; }
+    }
+    if (best && score >= Math.ceil(want.length * 0.6)) break;
+  }
+  if (best && score < Math.max(1, Math.ceil(want.length * 0.4))) best = null;
+  cache[key] = { t: Date.now(), loc: best };
+  try { const ks2 = Object.keys(cache); if (ks2.length > 300) for (const k of ks2.slice(0, ks2.length - 300)) delete cache[k]; localStorage.setItem("ss-kroger-spots", JSON.stringify(cache)); } catch {}
+  return best;
+}
+let krogerFor = "";
+async function krogerFill(name, section) {
+  krogerFor = name; const k = await krogerSpot(name).catch(() => null);
+  if (!k || krogerFor !== name || nameVal() !== name) return;
+  const L = shotLoc || {};
+  shotLoc = { ...L, aisle: k.aisle || L.aisle, side: k.side || L.side, bay: k.bay || L.bay, shelf: k.shelf || L.shelf, kroger: true };
+  showSpotChip(section);
 }
 // Shelfie opens Shelf Spotter on one item from its list: the name, the product picture from the
 // order screenshot (for colour matching and Ask AI), and where the screenshot says it is.
@@ -2421,6 +2472,7 @@ function storeFromShelfie(st) {
   const parts = (st.address || "").split(",").map(x => x.trim()).filter(Boolean);
   const town = parts.length > 1 ? parts[parts.length - 1] + " · " + parts[0] : parts[0] || "";
   const branch = (after || (chain === "Other" ? st.name : "") || town || "").trim().slice(0, 60);
+  if (chain === "Fry's / Kroger" && /^\d{8}$/.test(String(st.id || ""))) { try { localStorage.setItem("ss-kroger-store", JSON.stringify({ id: String(st.id), branch })); } catch {} }
   const lk = storeLock(), fresh = !st.unsure && ((+st.at && Date.now() - +st.at < FRESH_STORE_MS) || (+st.here_at && Date.now() - +st.here_at < FRESH_STORE_MS));
   if (lk) {
     const same = chain === lk.store && (chain !== "Other" || branch.toLowerCase() === String(lk.branch || "").toLowerCase());
