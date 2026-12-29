@@ -365,7 +365,7 @@ async function card(r) {
   }
   // Dec 29 (Eric's go on a call: "I want an Opus button and ... a Sonnet Haiku button."): the find's saved photo through both models.
   // Yellow = the original find, green = Opus (one look, shelf-ai), red = Sonnet + Haiku (shelf-pull: Sonnet finds the shelf area on a
-  // small copy, Haiku reads a sharp crop of that area from the saved photo). Each costs one read. Nothing is saved.
+  // small copy, Haiku reads a sharp crop of that area from the saved photo). Each costs one read. Each answer is saved with the find (Dec 29).
   const opb = el.querySelector(".opb"), shb = el.querySelector(".shb");
   if (opb) {
     const cOg = el.querySelector(".c-og"), cOp = el.querySelector(".c-op"), cSh = el.querySelector(".c-sh"), reout2 = el.querySelector(".reout");
@@ -383,6 +383,18 @@ async function card(r) {
       return cv.toDataURL("image/jpeg", q); };
     const errOf = async (data, error) => { let e = data && data.error; if (error) { try { e = (await error.context.json()).error; } catch { e = e || error.message; } } return e; };
     const busy = on => { opb.disabled = shb.disabled = on; };
+    // Each run is kept with this find (table scan_model_runs, one row per run; reruns add rows), so the models can be scored later.
+    const keep = async row => { const { error } = await sb.from("scan_model_runs").insert({ scan_id: r.id, ...row });
+      reout2.textContent = error ? "That answer couldn't be saved: " + error.message : "Saved with this find."; };
+    const r1d = v => v == null ? null : Math.round(v * 10) / 10;
+    // Runs saved earlier: the latest of each shows again when the page opens.
+    sb.from("scan_model_runs").select("kind, model, found, box, where, confidence, label_read, secs, cost, ran_at").eq("scan_id", r.id).order("ran_at", { ascending: false }).limit(20)
+      .then(({ data }) => { for (const kind of ["opus", "sonnet_haiku"]) { const x = (data || []).find(y => y.kind === kind); if (!x) continue;
+        const n = (data || []).filter(y => y.kind === kind).length, op = kind === "opus", cEl = op ? cOp : cSh;
+        drawModel(op ? "op" : "sh", op ? "Opus" : "Sonnet + Haiku", Array.isArray(x.box) ? x.box : null);
+        cEl.innerHTML = "<b>" + (op ? "Opus" : "Sonnet + Haiku") + "</b> (saved " + new Date(x.ran_at).toLocaleDateString() + (n > 1 ? ", " + n + " runs" : "") + ")<br>"
+          + (x.found ? "Found: " + esc(x.where || "") + (x.confidence ? " (" + esc(x.confidence) + ")" : "") : "Not found" + (x.label_read ? ". Read: " + esc(x.label_read) : ""))
+          + "<br>" + (x.secs != null ? x.secs + " s" : "? s") + (x.cost != null ? " · about $" + Number(x.cost).toFixed(3) : ""); } });
     opb.onclick = async () => {
       if (!img || !img.naturalWidth) { reout2.textContent = "The photo hasn't loaded yet."; return; }
       busy(true); opb.textContent = "Asking Opus…"; cOp.textContent = "Opus: asking…";
@@ -395,6 +407,9 @@ async function card(r) {
           const t = data.timing || {}, cost = (t.first_in_tok || 0) * 4e-6 + (t.first_out_tok || 0) * 20e-6;
           const b = data.found && Array.isArray(data.box) && data.box.length === 4 ? data.box.map(Number) : null;
           drawModel("op", "Opus", b ? px(b) : null);
+          keep({ kind: "opus", model: data.model || "claude-opus-5-5", found: !!(data.found && b), box: b && W ? px(b).map(Math.round) : null, where: String(data.where || "").slice(0, 200),
+            confidence: data.confidence || null, label_read: null, secs: r1d(total / 1000), cost: cost ? Math.round(cost * 10000) / 10000 : null,
+            detail: { timing: data.timing || null, tip: data.tip || null, note: storeSpot || null, item: itemName } });
           cOp.innerHTML = "<b>Opus</b> (one look)<br>" + (data.found ? "Found: " + esc(data.where || "") + (data.confidence ? " (" + esc(data.confidence) + ")" : "") : "Not found" + (data.tip ? ". " + esc(data.tip) : ""))
             + "<br>" + sec(total) + (cost ? " · about $" + cost.toFixed(3) : "") + (data.reads_left != null ? "<br><small>" + data.reads_left + " reads left</small>" : "");
         }
@@ -413,6 +428,8 @@ async function card(r) {
         const d1 = r1.data, a = Array.isArray(d1.area) ? d1.area : Array.isArray(d1.box) ? d1.box : null;
         let cost = ((d1.timing || {}).in_tok || 0) * 2e-6 + ((d1.timing || {}).out_tok || 0) * 10e-6;
         if (!a) { drawModel("sh", "Sonnet + Haiku", null);
+          keep({ kind: "sonnet_haiku", model: "claude-sonnet-5-5 + claude-haiku-5-5", found: false, box: null, where: String(d1.where || "").slice(0, 200), confidence: d1.confidence || null,
+            label_read: null, secs: r1d((t1 - t0) / 1000), cost: Math.round(cost * 10000) / 10000, detail: { stopped: "no area", wide: d1.timing || null, item: itemName } });
           cSh.innerHTML = "<b>Sonnet + Haiku</b><br>Sonnet couldn't tell where to look.<br>" + sec(t1 - t0) + " · about $" + cost.toFixed(3); throw null; }
         // The same close-up Find it makes: Sonnet's area, a little wider, cut from the saved photo at full sharpness.
         let x0 = a[0] / 100 * NW, x1 = a[2] / 100 * NW, y0 = a[1] / 100 * NH, y1 = a[3] / 100 * NH;
@@ -431,6 +448,10 @@ async function card(r) {
         if (d2.found && Array.isArray(d2.box) && d2.box.length === 4) { const bb = d2.box.map(Number), fx = W / NW, fy = H / NH;
           frameBox = [(x0 + bb[0] / 100 * (x1 - x0)) * fx, (y0 + bb[1] / 100 * (y1 - y0)) * fy, (x0 + bb[2] / 100 * (x1 - x0)) * fx, (y0 + bb[3] / 100 * (y1 - y0)) * fy]; }
         drawModel("sh", "Sonnet + Haiku", frameBox);
+        keep({ kind: "sonnet_haiku", model: "claude-sonnet-5-5 + claude-haiku-5-5", found: !!frameBox, box: frameBox ? frameBox.map(Math.round) : null,
+          where: String(d2.where || d1.where || "").slice(0, 200), confidence: d2.confidence || null, label_read: d2.read ? String(d2.read).slice(0, 200) : null,
+          secs: r1d(total / 1000), cost: Math.round(cost * 10000) / 10000,
+          detail: { sonnet_s: r1d((t1 - t0) / 1000), haiku_s: r1d((total - (t1 - t0)) / 1000), area: a, wide: d1.timing || null, close: d2.timing || null, tag_price: d2.tag_price || null, item: itemName } });
         cSh.innerHTML = "<b>Sonnet + Haiku</b><br>" + (frameBox ? "Found: " + esc(d2.where || d1.where || "") + (d2.confidence ? " (" + esc(d2.confidence) + ")" : "") : "Not found" + (d2.read ? ". Read: " + esc(d2.read) : ""))
           + "<br>" + sec(total) + " (Sonnet " + sec(t1 - t0) + ", Haiku " + sec(total - (t1 - t0)) + ") · about $" + cost.toFixed(3)
           + (d1.reads_left != null ? "<br><small>" + d1.reads_left + " reads left</small>" : "");
