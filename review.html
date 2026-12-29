@@ -19,10 +19,10 @@ main { padding: 12px; display: grid; gap: 14px; max-width: 720px; margin: 0 auto
 .card { background: #fff; border-radius: 12px; padding: 12px; display: grid; gap: 8px; box-shadow: 0 2px 10px #0001; }
 .ph { position: relative; background: #0d1210; border-radius: 8px; overflow: hidden; touch-action: manipulation; }
 .ph img { display: block; width: 100%; height: auto; }
-.bx { position: absolute; border: 3px dashed #ff6b6b; pointer-events: none; }
+.bx { position: absolute; border: 3px dashed #ffd23f; pointer-events: none; } /* the original find's box: yellow, like Find it (Dec 29) */
 /* The box you move: drag it onto the right item, drag the corner to resize. */
-.bx.fix { border: 3px solid #3ddc84; pointer-events: auto; touch-action: none; cursor: move; background: #3ddc8414; }
-.bx.fix .hd { position: absolute; right: -12px; bottom: -12px; width: 24px; height: 24px; border-radius: 50%; background: #3ddc84; border: 3px solid #fff; cursor: nwse-resize; touch-action: none; }
+.bx.fix { border: 3px solid #4aa8ff; pointer-events: auto; touch-action: none; cursor: move; background: #3ddc8414; }
+.bx.fix .hd { position: absolute; right: -12px; bottom: -12px; width: 24px; height: 24px; border-radius: 50%; background: #4aa8ff; border: 3px solid #fff; cursor: nwse-resize; touch-action: none; }
 .meta { font-size: .9rem; color: var(--muted); margin: 0; }
 .meta b { color: var(--ink); }
 label { font-weight: 700; font-size: .9rem; }
@@ -35,7 +35,16 @@ input[type=text], input[type=email], input[type=password] { width: 100%; font-si
 .note { color: var(--muted); font-size: .9rem; margin: 0; }
 .done { opacity: .45; }
 /* Rerun: the same saved photo sent to Ask AI again; the blue box is the new answer. */
-.bx.re { border: 3px dashed #4aa8ff; }
+.bx.re { border: 3px dashed #c58bff; }
+/* Dec 29 (Eric: "a bright green box for Opus, and then like a red box for Sonnet Haiku"): the two models side by side on the same photo. */
+.bx.op { border: 4px solid #39ff14; }
+.bx.sh { border: 4px solid #ff2d2d; }
+.bx.op span, .bx.sh span, .bx.og span { position: absolute; top: -1.5em; left: 0; font: 700 .75rem system-ui; padding: 0 4px; border-radius: 4px; color: #000; white-space: nowrap; }
+.bx.op span { background: #39ff14; } .bx.sh span { background: #ff2d2d; color: #fff; } .bx.og span { background: #ffd23f; }
+.rerun .cols3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+.rerun .cols3 div { background: #f3f5f4; border-radius: 8px; padding: 6px 8px; font-size: .85rem; }
+.rerun .cols3 .c-og { border-left: 5px solid #ffd23f; } .rerun .cols3 .c-op { border-left: 5px solid #39ff14; } .rerun .cols3 .c-sh { border-left: 5px solid #ff2d2d; }
+.btn.opb { border-color: #1f9e0a; } .btn.shb { border-color: #d92020; }
 .bx.pick { border: 3px dashed #ff9f1c; }
 .bx.pick span { position: absolute; top: -1.4em; left: 0; background: #ff9f1c; color: #000; font: 700 .8rem system-ui; padding: 0 4px; border-radius: 4px; }
 .rerun { border: 1.5px solid var(--line); border-radius: 10px; padding: 8px 10px; display: grid; gap: 6px; font-size: .9rem; }
@@ -161,8 +170,8 @@ async function load() {
   if (queue === "close") data = data.filter(isClose);
   // Misses: the AI didn't see the item. If it's in the photo after all, put the box on it and save.
   if (queue === "misses") data = data.filter(r => r.found === false && !isClose(r));
-  $("status").textContent = data.length ? (queue === "removed" ? "Removed finds are hidden from All finds and from Found here before. Tap Bring back to put one back." : queue === "misses" ? "If the item is in the photo, drag the green box onto it and Save the fix. If it isn't there, mark it Wrong item."
-    : "Drag the green box onto the right item, then Save the fix. Or mark it Wrong item.") : open ? "Nothing waiting. Nice." : "Nothing here yet.";
+  $("status").textContent = data.length ? (queue === "removed" ? "Removed finds are hidden from All finds and from Found here before. Tap Bring back to put one back." : queue === "misses" ? "If the item is in the photo, drag the blue box onto it and Save the fix. If it isn't there, mark it Wrong item."
+    : "Drag the blue box onto the right item, then Save the fix. Or mark it Wrong item.") : open ? "Nothing waiting. Nice." : "Nothing here yet.";
   for (const r of data) $("list").appendChild(await card(r));
 }
 
@@ -207,7 +216,9 @@ async function card(r) {
     <div class="ph">${url ? `<img alt="Scan photo">` : `<p class="note" style="color:#fff;padding:12px">No photo saved</p>`}</div>
     <p class="meta"><b class="item"></b><br>${what}${lb ? "<br>Before the AI, the phone's best guess was " + esc(lb.text) + " (" + Number(lb.score).toFixed(2) + ")" : ""}
       <br>${esc(r.store || "No store")}${r.ai && r.ai.store_unsure ? ' <b style="color:#ff9f1c">· store not confirmed</b>' : ""} · ${new Date(r.created_at).toLocaleString()}${r.verdict ? " · shopper said <b>" + esc(r.verdict) + "</b>" : ""}</p>
-    ${url ? `<div class="rerun"><div class="row"><button class="btn rerunb" type="button">Rerun Ask AI (1 read)</button><button class="btn wcb" type="button">Word check (1 read)</button></div>
+    ${url ? `<div class="rerun"><div class="row"><button class="btn opb" type="button">Opus (1 read)</button><button class="btn shb" type="button">Sonnet + Haiku (1 read)</button></div>
+      <div class="cols3"><div class="c-og"></div><div class="c-op">Opus: not run yet</div><div class="c-sh">Sonnet + Haiku: not run yet</div></div>
+      <div class="row"><button class="btn rerunb" type="button">Rerun Ask AI (1 read)</button><button class="btn wcb" type="button">Word check (1 read)</button></div>
       <label class="codel" hidden><input type="checkbox" class="codeb"> With store-spot code <b class="codev"></b></label>
       <div class="cols" hidden><div class="was"></div><div class="now"></div></div><p class="note reout"></p></div>` : ""}
     <p class="meta dirline"${W0 ? "" : " hidden"}><b>Directions:</b> <span class="dir"></span></p>
@@ -221,7 +232,7 @@ async function card(r) {
   el.querySelector(".item").textContent = r.item;
   el.querySelector(".fixname").value = r.fixed_item || r.item;
   const ph = el.querySelector(".ph"), img = ph.querySelector("img"), out = el.querySelector(".out");
-  // Green box = your answer. It starts on the phone's box (red dashes) and you drag it onto the right item.
+  // Blue box = your answer (blue since Dec 29, so green can be Opus). It starts on the phone's box (yellow dashes) and you drag it onto the right item.
   const W = r.frame_w, H = r.frame_h;
   // A Found it tap with no box: the green box starts in the middle of the photo for you to put on the item.
   let fixedBox = (r.fixed_box || r.box || (W ? [W * .35, H * .35, W * .65, H * .65].map(Math.round) : [])).slice(), moved = !!r.fixed_box;
@@ -236,7 +247,7 @@ async function card(r) {
     if (moved || !dirText) dirText = directionsFor(fixedBox, W, H, spotOrder);
     dirEl.textContent = dirText || (ai.where ? String(ai.where) : "Move the box onto the item"); };
   const draw = () => { ph.querySelectorAll(".bx").forEach(x => x.remove()); if (!W) return;
-    if (r.box) { const d = document.createElement("div"); d.className = "bx"; place(d, r.box); ph.appendChild(d); }
+    if (r.box) { const d = document.createElement("div"); d.className = "bx og"; d.innerHTML = "<span>Original</span>"; place(d, r.box); ph.appendChild(d); }
     if (fixedBox.length === 4) { fixEl = document.createElement("div"); fixEl.className = "bx fix"; fixEl.innerHTML = '<div class="hd"></div>'; place(fixEl, fixedBox); ph.appendChild(fixEl); hook(); } showDir(); };
   // Drag the box to move it; drag the round corner to resize. Tap anywhere else on the photo to move the box there.
   const toFrame = e => { const rc = img.getBoundingClientRect(); return [(e.clientX - rc.left) / rc.width * W, (e.clientY - rc.top) / rc.height * H]; };
@@ -352,6 +363,82 @@ async function card(r) {
     rb.onclick = () => rerun(false);
     wcb.onclick = () => rerun(true);
   }
+  // Dec 29 (Eric's go on a call: "I want an Opus button and ... a Sonnet Haiku button."): the find's saved photo through both models.
+  // Yellow = the original find, green = Opus (one look, shelf-ai), red = Sonnet + Haiku (shelf-pull: Sonnet finds the shelf area on a
+  // small copy, Haiku reads a sharp crop of that area from the saved photo). Each costs one read. Nothing is saved.
+  const opb = el.querySelector(".opb"), shb = el.querySelector(".shb");
+  if (opb) {
+    const cOg = el.querySelector(".c-og"), cOp = el.querySelector(".c-op"), cSh = el.querySelector(".c-sh"), reout2 = el.querySelector(".reout");
+    const tmO = ai.timing || {}, sec = ms => ms != null ? (ms / 1000).toFixed(1) + " s" : "?";
+    // The original find, as it was saved: model, answer, seconds (Eric: "Can we put whatever originally was in there?").
+    cOg.innerHTML = "<b>Original</b> (" + esc(ai.model || r.method || "?") + ")<br>" + (r.method !== "ai" ? "Matched by " + esc(HOW[r.method] || r.method) : ai.found ? "Found: " + esc(ai.where || "") + (ai.confidence ? " (" + esc(ai.confidence) + ")" : "") : "Not found")
+      + "<br>" + (tmO.total_ms != null ? sec(tmO.total_ms) : ai.secs != null ? Number(ai.secs).toFixed(1) + " s" : "? s") + (r.box ? "" : "<br><small>No box saved</small>");
+    const storeSpot = typeof ai.store_spot === "string" && ai.store_spot ? ai.store_spot.slice(0, 120) : "";
+    const itemName = (spotCode(r.item, ai) || { clean: r.item }).clean.slice(0, 160);
+    const px = q => [q[0] / 100 * W, q[1] / 100 * H, q[2] / 100 * W, q[3] / 100 * H];
+    const drawModel = (cls, label, bxFrame) => { ph.querySelectorAll(".bx." + cls).forEach(x => x.remove()); if (!bxFrame || !W) return;
+      const d = document.createElement("div"); d.className = "bx " + cls; d.innerHTML = "<span>" + label + "</span>"; place(d, bxFrame); ph.appendChild(d); };
+    const shrink = (src, max, q) => { const sw = src.width || src.naturalWidth, sh = src.height || src.naturalHeight, k = Math.min(1, max / Math.max(sw, sh)), cv = document.createElement("canvas");
+      cv.width = Math.round(sw * k); cv.height = Math.round(sh * k); cv.getContext("2d").drawImage(src, 0, 0, cv.width, cv.height);
+      return cv.toDataURL("image/jpeg", q); };
+    const errOf = async (data, error) => { let e = data && data.error; if (error) { try { e = (await error.context.json()).error; } catch { e = e || error.message; } } return e; };
+    const busy = on => { opb.disabled = shb.disabled = on; };
+    opb.onclick = async () => {
+      if (!img || !img.naturalWidth) { reout2.textContent = "The photo hasn't loaded yet."; return; }
+      busy(true); opb.textContent = "Asking Opus…"; cOp.textContent = "Opus: asking…";
+      try {
+        const jpeg = shrink(img, 1280, 0.75), t0 = performance.now();
+        const { data, error } = await sb.functions.invoke("shelf-ai", { body: { item: itemName, image: jpeg, note: storeSpot ? "The store lists it at " + storeSpot + ". Look there first; it may be one shelf above or below." : undefined } });
+        const total = performance.now() - t0, err = await errOf(data, error);
+        if (err) cOp.innerHTML = "<b>Opus</b><br>Couldn't ask: " + esc(err);
+        else {
+          const t = data.timing || {}, cost = (t.first_in_tok || 0) * 4e-6 + (t.first_out_tok || 0) * 20e-6;
+          const b = data.found && Array.isArray(data.box) && data.box.length === 4 ? data.box.map(Number) : null;
+          drawModel("op", "Opus", b ? px(b) : null);
+          cOp.innerHTML = "<b>Opus</b> (one look)<br>" + (data.found ? "Found: " + esc(data.where || "") + (data.confidence ? " (" + esc(data.confidence) + ")" : "") : "Not found" + (data.tip ? ". " + esc(data.tip) : ""))
+            + "<br>" + sec(total) + (cost ? " · about $" + cost.toFixed(3) : "") + (data.reads_left != null ? "<br><small>" + data.reads_left + " reads left</small>" : "");
+        }
+      } catch (e) { cOp.textContent = "Opus: couldn't ask: " + (e && e.message || e); }
+      busy(false); opb.textContent = "Opus (1 read)";
+    };
+    shb.onclick = async () => {
+      if (!img || !img.naturalWidth) { reout2.textContent = "The photo hasn't loaded yet."; return; }
+      busy(true); shb.textContent = "Asking Sonnet…"; cSh.textContent = "Sonnet + Haiku: asking Sonnet…";
+      try {
+        const NW = img.naturalWidth, NH = img.naturalHeight, t0 = performance.now();
+        const base = { price_hint: true, store_spot: storeSpot || undefined, item: itemName };
+        const r1 = await sb.functions.invoke("shelf-pull", { body: { ...base, mode: "wide", image: shrink(img, 1000, 0.7) } });
+        const t1 = performance.now(), e1 = await errOf(r1.data, r1.error);
+        if (e1) { cSh.innerHTML = "<b>Sonnet + Haiku</b><br>Couldn't ask: " + esc(e1); throw null; }
+        const d1 = r1.data, a = Array.isArray(d1.area) ? d1.area : Array.isArray(d1.box) ? d1.box : null;
+        let cost = ((d1.timing || {}).in_tok || 0) * 2e-6 + ((d1.timing || {}).out_tok || 0) * 10e-6;
+        if (!a) { drawModel("sh", "Sonnet + Haiku", null);
+          cSh.innerHTML = "<b>Sonnet + Haiku</b><br>Sonnet couldn't tell where to look.<br>" + sec(t1 - t0) + " · about $" + cost.toFixed(3); throw null; }
+        // The same close-up Find it makes: Sonnet's area, a little wider, cut from the saved photo at full sharpness.
+        let x0 = a[0] / 100 * NW, x1 = a[2] / 100 * NW, y0 = a[1] / 100 * NH, y1 = a[3] / 100 * NH;
+        const pw = (x1 - x0) * 0.06, phh = Math.max((y1 - y0) * 0.3, NH * 0.02);
+        x0 = Math.max(0, x0 - pw); x1 = Math.min(NW, x1 + pw); y0 = Math.max(0, y0 - phh); y1 = Math.min(NH, y1 + phh);
+        const z = Math.min(1, 1568 / Math.max(x1 - x0, y1 - y0)), cc = document.createElement("canvas");
+        cc.width = Math.max(1, Math.round((x1 - x0) * z)); cc.height = Math.max(1, Math.round((y1 - y0) * z));
+        cc.getContext("2d").drawImage(img, x0, y0, x1 - x0, y1 - y0, 0, 0, cc.width, cc.height);
+        let img2 = cc.toDataURL("image/jpeg", 0.9); if (img2.length > 1200000) img2 = cc.toDataURL("image/jpeg", 0.75);
+        shb.textContent = "Asking Haiku…"; cSh.textContent = "Sonnet + Haiku: Haiku is reading the close-up…";
+        const r2 = await sb.functions.invoke("shelf-pull", { body: { ...base, mode: "close", image: img2, pass: d1.pass, ref: d1.ref || undefined, ref_kind: "kroger", name_brand: !!d1.name_brand } });
+        const total = performance.now() - t0, e2 = await errOf(r2.data, r2.error);
+        if (e2) { cSh.innerHTML = "<b>Sonnet + Haiku</b><br>Haiku couldn't answer: " + esc(e2); throw null; }
+        const d2 = r2.data; cost += ((d2.timing || {}).in_tok || 0) * 0.1e-6 + ((d2.timing || {}).out_tok || 0) * 0.5e-6;
+        let frameBox = null;
+        if (d2.found && Array.isArray(d2.box) && d2.box.length === 4) { const bb = d2.box.map(Number), fx = W / NW, fy = H / NH;
+          frameBox = [(x0 + bb[0] / 100 * (x1 - x0)) * fx, (y0 + bb[1] / 100 * (y1 - y0)) * fy, (x0 + bb[2] / 100 * (x1 - x0)) * fx, (y0 + bb[3] / 100 * (y1 - y0)) * fy]; }
+        drawModel("sh", "Sonnet + Haiku", frameBox);
+        cSh.innerHTML = "<b>Sonnet + Haiku</b><br>" + (frameBox ? "Found: " + esc(d2.where || d1.where || "") + (d2.confidence ? " (" + esc(d2.confidence) + ")" : "") : "Not found" + (d2.read ? ". Read: " + esc(d2.read) : ""))
+          + "<br>" + sec(total) + " (Sonnet " + sec(t1 - t0) + ", Haiku " + sec(total - (t1 - t0)) + ") · about $" + cost.toFixed(3)
+          + (d1.reads_left != null ? "<br><small>" + d1.reads_left + " reads left</small>" : "");
+      } catch (e) { if (e) cSh.textContent = "Sonnet + Haiku: couldn't ask: " + (e && e.message || e); }
+      busy(false); shb.textContent = "Sonnet + Haiku (1 read)";
+    };
+  }
+
   el.querySelector(".savefix").onclick = () => save("approved", true);
   // Box is right: saves the fix too. If you moved the green box, your box and its directions are saved; if not, the phone's box is.
   el.querySelector(".rightb").onclick = () => { if (!moved) fixedBox = (r.box || []).slice(); save("approved", true); };
