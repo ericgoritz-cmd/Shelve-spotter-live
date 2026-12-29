@@ -1742,7 +1742,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-29-sh11"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-29-sh12"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -2441,8 +2441,19 @@ async function krogerSpot(name) {
   let ks = null; try { ks = JSON.parse(localStorage.getItem("ss-kroger-store") || "null"); } catch {}
   if (!ks || $("store").value !== "Fry's / Kroger" || ks.branch !== $("branch").value) return null;
   const key = ks.id + "|" + name.toLowerCase(); let cache = {};
-  try { cache = JSON.parse(localStorage.getItem("ss-kroger-spots") || "{}"); } catch {}
+  try { cache = JSON.parse(localStorage.getItem("ss-kroger-spots2") || "{}"); } catch {}
   if (cache[key] && Date.now() - cache[key].t < KROGER_DAYS * 864e5) return cache[key].loc;
+  // sh12 (Eric, Dec 29: "Yes, go and build it."): kroger-match first, the same as the app's list and the bubble: Haiku cleans the
+  // order name, Kroger is searched with brand, item and size, and the best-scoring product wins. The word search below is the backup.
+  if (sb && sbUser) {
+    try { const r = await within(sb.functions.invoke("kroger-match", { body: { store: ks.id, names: [name.slice(0, 160)] } }), 9000);
+      const g = !r.error && r.data && Array.isArray(r.data.items) ? r.data.items[0] : null;
+      if (g && g.spot && parseInt(g.spot.number, 10) >= 1 && parseInt(g.spot.number, 10) < 100) {
+        const best = { aisle: String(parseInt(g.spot.number, 10)), side: sideWord(g.spot.side), bay: String(g.spot.bay || ""), shelf: String(g.spot.shelf || "") };
+        cache[key] = { t: Date.now(), loc: best }; try { localStorage.setItem("ss-kroger-spots2", JSON.stringify(cache)); } catch {}
+        return best;
+      } } catch {}
+  }
   const plain = name.replace(K_SIZE, " ").replace(/[^A-Za-z0-9&' -]/g, " ").replace(/\s+/g, " ").trim(), words = plain.split(" ");
   const want = [...new Set(kWords(name))], brand = kWords(words[0] || "")[0] || "";
   let best = null, score = -1;
@@ -2462,7 +2473,7 @@ async function krogerSpot(name) {
   }
   if (best && score < Math.max(1, Math.ceil(want.length * 0.4))) best = null;
   cache[key] = { t: Date.now(), loc: best };
-  try { const ks2 = Object.keys(cache); if (ks2.length > 300) for (const k of ks2.slice(0, ks2.length - 300)) delete cache[k]; localStorage.setItem("ss-kroger-spots", JSON.stringify(cache)); } catch {}
+  try { const ks2 = Object.keys(cache); if (ks2.length > 300) for (const k of ks2.slice(0, ks2.length - 300)) delete cache[k]; localStorage.setItem("ss-kroger-spots2", JSON.stringify(cache)); } catch {}
   return best;
 }
 let krogerFor = "";
