@@ -24,8 +24,12 @@ video, #overlay, #frozen { position: absolute; inset: 0; width: 100%; height: 10
   background: linear-gradient(#000c, #0000); }
 .card { background: var(--paper); color: var(--ink); border-radius: 12px; padding: 10px; display: grid; gap: 8px; box-shadow: 0 4px 18px #0006; }
 .card-row { display: flex; gap: 8px; align-items: center; }
+/* sh11 (Eric, Dec 29: "we're not pulling Bay numbers"): the spot was squeezed beside the name and cut off. It now gets its own line under the name. */
+.card-row:first-child { flex-wrap: wrap; }
+.card-row:first-child .name { min-width: 0; }
+#aisle { order: 9; flex: 1 1 100%; white-space: pre-line; font-size: 1.05rem; }
 .name { flex: 1; font: 16px var(--body); padding: 10px; border-radius: 8px; border: 1.5px solid var(--line); background: #f3f5f4; color: var(--ink); min-height: 44px; }
-.aisle { font: 800 .95rem var(--display); font-stretch: 85%; background: var(--tag); color: var(--tag-ink); padding: 4px 8px; border-radius: 4px; white-space: nowrap; }
+.aisle { font: 800 .95rem var(--display); font-stretch: 85%; background: var(--tag); color: var(--tag-ink); padding: 4px 8px; border-radius: 4px; white-space: pre-line; }
 .btn { font: 700 .95rem var(--body); border-radius: 10px; padding: 10px 14px; border: 1.5px solid var(--ink); background: #fff; color: var(--ink); min-height: 44px; cursor: pointer; }
 .btn.dark { background: var(--ink); color: #fff; }
 .btn.wrong { border-color: var(--stop); color: var(--stop); }
@@ -45,7 +49,7 @@ input[type=file] { display: none; }
 #tick { position: fixed; left: 50%; top: 42%; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; background: #3ddc84; color: #0d1210;
   font: 900 76px/120px system-ui, sans-serif; text-align: center; pointer-events: none; opacity: 0; transform: scale(.6); transition: opacity .15s, transform .15s; z-index: 30; }
 #tick.on { opacity: 1; transform: scale(1); }
-#pulseBox { position: absolute; border: 6px solid #ffd23f; border-radius: 6px; pointer-events: none; box-shadow: 0 0 18px 4px rgba(255,210,63,.85); animation: boxpulse 1.2s ease-in-out infinite; }
+#pulseBox { position: fixed; z-index: 4; border: 6px solid #ffd23f; border-radius: 6px; pointer-events: none; box-shadow: 0 0 18px 4px rgba(255,210,63,.85); animation: boxpulse 1.2s ease-in-out infinite; }
 #pulseBox[hidden] { display: none; }
 @keyframes boxpulse { 0%, 100% { opacity: 1; box-shadow: 0 0 22px 6px rgba(255,210,63,.95); } 50% { opacity: .35; box-shadow: 0 0 4px 1px rgba(255,210,63,.3); } }
 @media (prefers-reduced-motion: no-preference) { .dot.scan { animation: pulse 1s infinite; } @keyframes pulse { 50% { opacity: .3; } } }
@@ -1429,7 +1433,8 @@ function prepNow(name) {
   // Saved spot (Eric, Dec 26: "Leave it on my copy."): where this item was found and confirmed at this store before, fetched ahead.
   me.store = storeKey();
   me.spotP = me.store ? sb.functions.invoke("saved-find", { body: { mode: "spot", store: me.store, item_key: itemKey(name), item: name } })
-    .then(r => { me.spot = !r.error && r.data && r.data.has && r.data.where ? r.data : null; return me.spot; }).catch(() => null) : Promise.resolve(null);
+    .then(r => { me.spot = !r.error && r.data && r.data.has && r.data.where ? r.data : null;
+      if (me.spot && nameVal() === name) { pastFor = name; pastWhere = String(me.spot.where).slice(0, 80); showSpotChip(); } return me.spot; }).catch(() => null) : Promise.resolve(null);
   prep = me;
 }
 setInterval(() => { try { prepNow(nameVal()); } catch {} }, 1000);
@@ -1737,7 +1742,7 @@ $("resumeBtn").onclick = () => {
 // tools/retrain.mjs replays saved scans and proposes new values for this one line, only when they beat these.
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-28-sh10"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-29-sh11"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -2204,9 +2209,14 @@ function mapper() {
   const s = fit(W / fw, H / fh), ox = (W - fw * s) / 2, oy = (H - fh * s) / 2;
   return (x, y) => [x * s + ox, y * s + oy];
 }
-function clearOverlay() { const pb = $("pulseBox"); if (pb) pb.hidden = true; const g = overlay.getContext("2d"); overlay.width = overlay.clientWidth * devicePixelRatio; overlay.height = overlay.clientHeight * devicePixelRatio; g.clearRect(0, 0, overlay.width, overlay.height); }
+function clearOverlay() { const pb = $("pulseBox"); if (pb) pb.hidden = true; if (frozen.style.display !== "block") lastStrong = null; const g = overlay.getContext("2d"); overlay.width = overlay.clientWidth * devicePixelRatio; overlay.height = overlay.clientHeight * devicePixelRatio; g.clearRect(0, 0, overlay.width, overlay.height); }
+let lastStrong = null, pulseTimer = null;
+// sh11: the pulse is also driven from here, not only by the page's animation, in case the phone has animations turned down.
+function pulseTick() { if (pulseTimer) return; let on = true;
+  pulseTimer = setInterval(() => { const pb = $("pulseBox"); if (!pb || pb.hidden) { clearInterval(pulseTimer); pulseTimer = null; return; }
+    on = !on; pb.style.opacity = on ? "1" : ".35"; pb.style.boxShadow = on ? "0 0 22px 6px rgba(255,210,63,.95)" : "0 0 4px 1px rgba(255,210,63,.3)"; }, 600); }
 function drawBoxes(snap, best, strong, label, pad) {
-  clearOverlay();
+  clearOverlay(); lastStrong = strong ? [snap, best, strong, label, pad] : null;
   const g = overlay.getContext("2d"), d = devicePixelRatio; g.scale(d, d);
   const m = mapper(), p = pad != null ? pad : Math.max(6, (best.box[3] - best.box[1]) * 0.35);
   const [x0, y0] = m(best.box[0] - p, best.box[1] - p), [x1, y1] = m(best.box[2] + p, best.box[3] + p);
@@ -2215,8 +2225,9 @@ function drawBoxes(snap, best, strong, label, pad) {
   g.strokeStyle = col; g.lineWidth = strong ? 5 : 3; g.setLineDash(strong ? [] : [10, 8]); g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]);
   // Eric, Dec 25: the found box pulses, brighter and dimmer, in yellow.
   if (strong && !best.color) { const pb = $("pulseBox"); if (pb) { const L = Math.min(x0, x1), T = Math.min(y0, y1);
-    pb.style.left = (overlay.offsetLeft + L - 4) + "px"; pb.style.top = (overlay.offsetTop + T - 4) + "px";
-    pb.style.width = (Math.abs(x1 - x0) + 8) + "px"; pb.style.height = (Math.abs(y1 - y0) + 8) + "px"; pb.hidden = false; } }
+    const r = overlay.getBoundingClientRect(); // sh11: placed on the screen itself, so nothing around the camera can push it off
+    pb.style.left = (r.left + L - 4) + "px"; pb.style.top = (r.top + T - 4) + "px";
+    pb.style.width = (Math.abs(x1 - x0) + 8) + "px"; pb.style.height = (Math.abs(y1 - y0) + 8) + "px"; pb.hidden = false; pulseTick(); } }
   if (strong) {
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, a = 26, W = overlay.clientWidth, H = overlay.clientHeight;
     // The arrow sits where there's room around the box (above, below, left or right) and points AT the box.
@@ -2252,7 +2263,10 @@ function drawArrow(g, fx, fy, tx, ty, a, col) {
   g.fillStyle = col || "#ffd23f"; g.fill(); g.lineWidth = 2; g.strokeStyle = "rgba(0,0,0,.6)"; g.stroke();
   return L;
 }
-addEventListener("resize", () => { if (frozen.style.display === "block") clearOverlay(); });
+// sh11 (Eric, Dec 29: the pulsing yellow box was gone): a resize while the answer is on screen (the phone's bars coming and going)
+// used to wipe the box and its pulse. Now the box is drawn again in its place.
+addEventListener("resize", () => { if (frozen.style.display !== "block") return; const d = lastStrong;
+  if (d) setTimeout(() => { if (frozen.style.display === "block" && lastStrong === d) drawBoxes(...d); }, 60); else clearOverlay(); });
 // Tap the still photo (a find, or an Ask AI shot) to see it full screen, with the yellow box, and pinch to zoom.
 // The next item waits while it's open.
 function photoWithBox() {
@@ -2405,9 +2419,15 @@ function useItem(it) {
 // Kroger for the item's aisle, side, bay and shelf at that store, shows them, and tells Ask AI where to look. The order screenshot's
 // spot fills in whatever Kroger leaves out, and is used alone when Kroger has nothing.
 const sideWord = v => ({ l: "left", r: "right", left: "left", right: "right" })[String(v || "").trim().toLowerCase()] || "";
+let chipSection = "", pastFor = "", pastWhere = "";
+function spotChipWords() { const L = shotLoc || {}; const bay = L.bay && !isNaN(+L.bay) ? "Bay " + L.bay : L.bay;
+  return [L.aisle && "Aisle " + L.aisle, sideWord(L.side) || L.side, bay, L.shelf && "Shelf " + L.shelf].filter(Boolean).join(" · "); }
 function showSpotChip(section) {
+  if (section != null) chipSection = section;
   const L = shotLoc || {};
-  const chip = [L.aisle && "Aisle " + L.aisle, sideWord(L.side) || L.side, L.bay && "Bay " + L.bay, L.shelf && "Shelf " + L.shelf].filter(Boolean).join(" · ") || section || "";
+  let chip = spotChipWords() || chipSection || "";
+  // sh11 (Eric, Dec 29: "Kroger's a starting spot. Until we get the information like, hey, we found that before."): your own confirmed find here.
+  if (pastWhere && pastFor === nameVal()) chip = (chip ? chip + "\n" : "") + "Found here before: " + pastWhere;
   $("aisle").hidden = !chip; $("aisle").textContent = chip;
 }
 function spotWords() {
@@ -2452,6 +2472,8 @@ async function krogerFill(name, section) {
   const L = shotLoc || {};
   shotLoc = { ...L, aisle: k.aisle || L.aisle, side: k.side || L.side, bay: k.bay || L.bay, shelf: k.shelf || L.shelf, kroger: true };
   showSpotChip(section);
+  // sh11: the order list shows the same spot, bay included.
+  const it = order[current]; if (it && sameItem(it.name, name)) { it.spot = spotChipWords(); saveOrder(); drawList(); }
 }
 // Shelfie opens Shelf Spotter on one item from its list: the name, the product picture from the
 // order screenshot (for colour matching and Ask AI), and where the screenshot says it is.
@@ -2517,7 +2539,7 @@ function drawList() {
     b.innerHTML = (it.pic ? '<img alt="">' : "") + '<span class="rn"></span>';
     if (it.pic) b.querySelector("img").src = it.pic;
     const rn = b.querySelector(".rn"); rn.textContent = it.name;
-    const loc = document.createElement("span"); loc.className = "rl"; loc.textContent = [it.section, it.price ? "$" + it.price.toFixed(2) : ""].filter(Boolean).join(" · "); rn.appendChild(loc);
+    const loc = document.createElement("span"); loc.className = "rl"; loc.textContent = [it.spot || it.section, it.price ? "$" + it.price.toFixed(2) : ""].filter(Boolean).join(" · "); rn.appendChild(loc);
     b.onclick = () => selectItem(i); rows.appendChild(b);
   });
   const cur = rows.children[current]; if (cur) cur.scrollIntoView({ block: "nearest" });
