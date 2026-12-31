@@ -1442,6 +1442,8 @@ $("aiBtn").onclick = async () => {
   if (aiBusy) return;
   const name = nameVal();
   if (!name) { setState("", "Add the item", "Type the item name first, then tap Ask AI."); return; }
+  // sh19: never search with a name that reads as nonsense. A second tap searches as is.
+  if (nameBad && nameBad === name) { nameBad = ""; setState("stop", "Check the item name", q(name) + " doesn't look like a product. Fix it in the box above, or tap Ask AI again to search as is."); try { $("itemName").focus(); } catch {} return; }
   if (!sb) { setState("stop", "AI not ready", "Couldn't reach Supabase. Check your signal and reload."); return; }
   if (!sbUser) { setState("stop", "Sign in first", "Ask AI is for signed-in shoppers. Tap Save spot, then sign in at the bottom."); return; }
   // Eric's try copy (Dec 24): a find also runs off a home shelf with no store picked; it just saves nothing then.
@@ -1773,7 +1775,7 @@ async function lowNudge() {
 const ONE_OPUS = false; // sh17 (Eric, Dec 30 in a store: "we're doing two step because the second step is crucial"): back to Haiku spot, Sonnet wide, Haiku close. true = one Opus look (sh13)
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-31-sh18"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-31-sh19"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -2437,9 +2439,44 @@ function parseItemScreen(r) {
 }
 
 // Set one item up for scanning: name, picture, price, where it is.
+// sh19 (Eric, Dec 31: "Fix it now."): an order name that reads as nonsense ("Bgk dro doup", a store banner) is checked before
+// any search. Haiku looks at it once; a fixable name is swapped for the clean one, and one it can't read waits for Eric to fix it.
+const NAME_SKIP = /^(fl|oz|ct|lb|lbs|pk|ea|each|count|pack|ml|l|g|kg|gal|qt|pt|x)$/i;
+function garbledName(t) {
+  const ws = (String(t || "").match(/[A-Za-z']+/g) || []).map(w => w.replace(/'/g, "")).filter(w => w.length >= 2 && !NAME_SKIP.test(w));
+  if (!ws.length) return true;
+  const bad = ws.filter(w => !(w.length <= 4 && w === w.toUpperCase()) && (!/[aeiouy]/i.test(w) || /[bcdfghjklmnpqrstvwxz]{4,}/i.test(w)));
+  const letters = ws.join("").length;
+  return bad.length > 0 && (bad.length / ws.length >= 0.34 || letters < 14);
+}
+let nameBad = "", nameCheckFor = "";
+async function checkName(name) {
+  nameBad = ""; nameCheckFor = name;
+  if (!name || !sb || !sbUser) return;
+  const local = garbledName(name);
+  let g = null;
+  try { const r = await within(sb.functions.invoke("kroger-match", { body: { mode: "name", names: [name.slice(0, 160)] } }), 6000);
+    g = !r.error && r.data && Array.isArray(r.data.items) ? r.data.items[0] : null; } catch {}
+  if (nameCheckFor !== name || nameVal() !== name) return;
+  if (g && g.readable && local) {
+    const fixed = [g.brand, g.item, g.size].filter(Boolean).join(" ").trim();
+    if (fixed.length >= 4 && !garbledName(fixed)) {
+      $("itemName").value = fixed; try { localStorage.setItem("ss-item", fixed); } catch {}
+      const it = order[current]; if (it && sameItem(it.name, name)) { it.name = fixed; saveOrder(); drawList(); }
+      setState("", "Name fixed", "The order read " + q(name) + ". Find it will look for " + q(fixed) + ".");
+      krogerFill(fixed, chipSection); return;
+    }
+  }
+  if ((g && !g.readable) || (!g && local)) {
+    nameBad = name;
+    setState("stop", "Check the item name", "The order read " + q(name) + ", which doesn't look like a product. Fix it in the box above, then tap Ask AI.");
+    try { $("itemName").focus(); $("itemName").select(); } catch {}
+  }
+}
 function useItem(it) {
   finishAuto("");
   it.name = cleanName(it.name || ""); $("itemName").value = it.name; try { localStorage.setItem("ss-item", it.name); } catch {}
+  checkName(it.name);
   setPic(it.pic || null);
   shotPrice = it.price || 0; shotSpirits = !!it.spirits; shotCold = !!it.cold; shotLoc = it.loc || null;
   showSpotChip(it.section || "");
