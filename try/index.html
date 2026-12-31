@@ -1773,7 +1773,7 @@ async function lowNudge() {
 const ONE_OPUS = false; // sh17 (Eric, Dec 30 in a store: "we're doing two step because the second step is crucial"): back to Haiku spot, Sonnet wide, Haiku close. true = one Opus look (sh13)
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-30-sh17"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2026-12-31-sh18"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -2465,7 +2465,7 @@ function spotWords() {
   const L = shotLoc || {}; if (!L.aisle && !L.shelf) return "";
   return [L.aisle && "aisle " + L.aisle, sideWord(L.side) && sideWord(L.side) + " side", L.bay && "bay " + L.bay, L.shelf && "shelf " + L.shelf + " from the floor"].filter(Boolean).join(", ");
 }
-const KROGER_FN = CONFIG.supabaseUrl + "/functions/v1/kroger", KROGER_DAYS = 7;
+const KROGER_FN = CONFIG.supabaseUrl + "/functions/v1/kroger-signed", KROGER_DAYS = 7; // sh18: locked lookup, needs your sign-in
 const K_SIZE = /\b\d+(?:[.,]\d+)?\s*(?:fl\.?\s*oz|oz|ounces?|lbs?|pounds?|ct|count|pk|packs?|gal|gallons?|qt|quarts?|pt|pints?|ml|l|liters?|g|grams?|kg|dozen)\b\.?/gi;
 const kWords = t => (String(t || "").toLowerCase().replace(/&/g, " and ").match(/[a-z0-9]+/g) || []).filter(w => w.length > 1 && !/^(and|the|with|for|oz|of|ct|lb|pk|count)$/.test(w) && !/^\d+$/.test(w));
 async function krogerSpot(name) {
@@ -2490,7 +2490,8 @@ async function krogerSpot(name) {
   let best = null, score = -1;
   for (const q of [...new Set([plain, words.slice(0, 5).join(" "), words.slice(-3).join(" ")])].filter(q => q.length >= 3)) {
     let products = [];
-    try { const r = await within(fetch(KROGER_FN + "?" + new URLSearchParams({ action: "aisle", store: ks.id, q }), { headers: { apikey: CONFIG.supabaseKey } }), 6000);
+    try { const tok = ((await sb.auth.getSession()).data.session || {}).access_token; if (!tok) break;
+      const r = await within(fetch(KROGER_FN + "?" + new URLSearchParams({ action: "aisle", store: ks.id, q }), { headers: { apikey: CONFIG.supabaseKey, Authorization: "Bearer " + tok } }), 6000);
       if (r.ok) products = (await r.json()).products || []; } catch {}
     for (const x of products) {
       const have = new Set(kWords((x.brand || "") + " " + (x.name || "")));
