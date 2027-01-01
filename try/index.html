@@ -947,14 +947,20 @@ function teamUI() {
   $("teamSignIn").hidden = !!sbUser; $("teamPwRow").hidden = !!sbUser; $("teamOut").hidden = !sbUser;
   $("teamLine").textContent = sbUser ? "Signed in as " + sbUser.email + ". Your spots are shared with the team." : "Sign in to share spots with the team and see theirs.";
 }
+// sh20 (Eric, Jan 1: "Build try16"): Find it hands the app its current sign-in (the short-lived access pass only, never the
+// refresh key), so the bubble can still read names with AI when its own saved sign-in is gone. Only the 42 Shelves app takes it.
+function shareSession(sess) {
+  try { if (sess && sess.access_token && window.ShelfiePhotos && typeof ShelfiePhotos.session === "function")
+    ShelfiePhotos.session(sess.access_token, +sess.expires_at || 0, sess.user ? sess.user.id : ""); } catch {}
+}
 async function initTeam() {
   if (!CONFIG.supabaseUrl || !CONFIG.supabaseKey) return;
   try {
     await new Promise((res, rej) => { const sc = document.createElement("script");
       sc.src = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"; sc.onload = res; sc.onerror = rej; document.head.appendChild(sc); });
     sb = window.supabase.createClient(CONFIG.supabaseUrl, CONFIG.supabaseKey, { auth: { persistSession: true, detectSessionInUrl: true } });
-    const { data } = await sb.auth.getSession(); sbUser = data.session ? data.session.user : null;
-    sb.auth.onAuthStateChange((_e, sess) => { sbUser = sess ? sess.user : null; for (const k in teamCache) delete teamCache[k]; teamUI(); lastHintFor = null; setTimeout(uploadBacklog, 500); setTimeout(flushScans, 1500); });
+    const { data } = await sb.auth.getSession(); sbUser = data.session ? data.session.user : null; shareSession(data.session);
+    sb.auth.onAuthStateChange((_e, sess) => { sbUser = sess ? sess.user : null; shareSession(sess); for (const k in teamCache) delete teamCache[k]; teamUI(); lastHintFor = null; setTimeout(uploadBacklog, 500); setTimeout(flushScans, 1500); });
   } catch { sb = null; }
   teamUI(); setTimeout(uploadBacklog, 1000); setTimeout(flushScans, 2000);
 }
@@ -1775,7 +1781,7 @@ async function lowNudge() {
 const ONE_OPUS = false; // sh17 (Eric, Dec 30 in a store: "we're doing two step because the second step is crucial"): back to Haiku spot, Sonnet wide, Haiku close. true = one Opus look (sh13)
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2026-12-31-sh19"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2027-01-01-sh20"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -2477,6 +2483,7 @@ function useItem(it) {
   finishAuto("");
   it.name = cleanName(it.name || ""); $("itemName").value = it.name; try { localStorage.setItem("ss-item", it.name); } catch {}
   checkName(it.name);
+  if (sb) sb.auth.getSession().then(r => shareSession(r.data.session)).catch(() => {});
   setPic(it.pic || null);
   shotPrice = it.price || 0; shotSpirits = !!it.spirits; shotCold = !!it.cold; shotLoc = it.loc || null;
   showSpotChip(it.section || "");
