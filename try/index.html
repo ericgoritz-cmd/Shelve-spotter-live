@@ -192,7 +192,7 @@ input[type=file] { display: none; }
 <div class="start" id="start">
   <div>
     <h1>Shelf <span>Spotter</span> Live</h1>
-    <p>One item at a time. Tap <b>Order screenshot</b> and pick the screenshot of the item from your order (or type the name). Then hold the phone about a foot from the shelf edge and sweep slowly along the price tags. Your phone buzzes when it finds the tag.</p>
+    <p>The Shelf Spotter will find one item at a time. Tap <b>Start camera</b> and point your phone at the shelf. Then tap <b>Ask AI where it is</b>, and it shows you where the item is on the shelf.</p>
     <button class="btn tag" id="startBtn" type="button">Start camera</button>
     <button class="btn" id="startAskBtn" type="button" style="margin-top:10px">Start camera and ask AI where it is</button>
     <p class="detail" style="margin-top:6px;font-size:.85rem">Standing back from a full shelf? Ask AI looks at the whole shot for this item.</p>
@@ -1781,7 +1781,7 @@ async function lowNudge() {
 const ONE_OPUS = false; // sh17 (Eric, Dec 30 in a store: "we're doing two step because the second step is crucial"): back to Haiku spot, Sonnet wide, Haiku close. true = one Opus look (sh13)
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2027-01-01-sh20"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2027-01-01-sh21"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
