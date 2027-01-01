@@ -1109,9 +1109,29 @@ $("startAskBtn").onclick = async () => {
   await $("startBtn").onclick();
   if (!running) return;
   for (let i = 0; i < 30 && !video.videoWidth; i++) await new Promise(r => setTimeout(r, 100));
-  await new Promise(r => setTimeout(r, 900)); // let the camera focus
+  // sh22 (Eric, Jan 1: "a 3-second countdown with 3, 2, 1 before it takes a picture", this button only): a big yellow 3, 2, 1
+  // over the camera, one second each, then the Ask AI picture. A tap on the screen during the countdown cancels it.
+  if (!(await countdown321())) return;
+  if (!running) return;
   $("aiBtn").onclick();
 };
+function countdown321() {
+  return new Promise(done => {
+    const ov = document.createElement("div");
+    ov.setAttribute("role", "status");
+    ov.style.cssText = "position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;"
+      + "background:rgba(0,0,0,.25);color:#ffd23f;font:900 160px/1 system-ui,sans-serif;text-shadow:0 4px 18px rgba(0,0,0,.7);touch-action:none";
+    const num = document.createElement("div"), note = document.createElement("div");
+    note.textContent = "Hold steady. Tap to cancel.";
+    note.style.cssText = "font:600 18px system-ui,sans-serif;color:#fff;margin-top:18px;text-shadow:0 2px 8px rgba(0,0,0,.8)";
+    ov.append(num, note); document.body.appendChild(ov);
+    let n = 3, t = 0, over = false;
+    const finish = ok => { if (over) return; over = true; clearTimeout(t); ov.remove(); done(ok); };
+    ov.addEventListener("pointerdown", e => { e.preventDefault(); e.stopPropagation(); finish(false); setState("", "Countdown stopped", "Tap Ask AI where it is when you're ready."); $("aiBtn").hidden = false; });
+    const tick = () => { if (n === 0) { finish(true); return; } num.textContent = String(n); try { navigator.vibrate && navigator.vibrate(30); } catch {} n--; t = setTimeout(tick, 1000); };
+    tick();
+  });
+}
 document.addEventListener("visibilitychange", async () => { if (document.visibilityState === "visible" && running) { try { wake = await navigator.wakeLock?.request("screen"); } catch {} } });
 // Camera comes back by itself after switching to another app and back (Eric, Dec 16: the picture stayed frozen
 // on the last frame until he restarted the app). On return, if the picture isn't moving, open the camera again.
@@ -1781,7 +1801,7 @@ async function lowNudge() {
 const ONE_OPUS = false; // sh17 (Eric, Dec 30 in a store: "we're doing two step because the second step is crucial"): back to Haiku spot, Sonnet wide, Haiku close. true = one Opus look (sh13)
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2027-01-01-sh21"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2027-01-01-sh22"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
