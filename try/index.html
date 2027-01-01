@@ -1856,11 +1856,11 @@ async function lowNudge() {
   d.insertAdjacentHTML("beforeend", "<br><b>You're running low on galactic credits.</b>"
     + (BONUS_CODE_ON && BONUS_CODE ? " Use code " + esc(BONUS_CODE) + " when you buy 100 and get 25 more free." : ""));
 }
-const GRID = true; // sh23 (Eric, Jan 1 call: "let's switch to this"): the Sonnet shelf grid first when the store lists the shelf. false = today's Sonnet + Haiku only
+const GRID = false; // sh24 (Eric, Jan 1 in Fry's: "Switch it back."): grid off. sh23 (Eric, Jan 1 call: "let's switch to this"): the Sonnet shelf grid first when the store lists the shelf. false = today's Sonnet + Haiku only
 const ONE_OPUS = false; // sh17 (Eric, Dec 30 in a store: "we're doing two step because the second step is crucial"): back to Haiku spot, Sonnet wide, Haiku close. true = one Opus look (sh13)
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2027-01-01-sh23"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2027-01-01-sh24"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
