@@ -1515,8 +1515,11 @@ $("aiBtn").onclick = async () => {
     // Ask AI gets a small copy so it goes up fast (about the size of the old saved photo); the whole frame is saved after.
     let small = send; const sk2 = Math.min(1, 1000 / Math.max(send.width, send.height)); // step 1 only needs the shelf: ~1000 px (Dec 24 speed test)
     if (sk2 < 1) { small = document.createElement("canvas"); small.width = Math.round(send.width * sk2); small.height = Math.round(send.height * sk2); small.getContext("2d").drawImage(send, 0, 0, small.width, small.height); }
-    const tPrep = performance.now(); let jpeg = small.toDataURL("image/jpeg", 0.7);
-    if (jpeg.length > 200000) jpeg = small.toDataURL("image/jpeg", 0.55);
+    // sh26 (Eric, Jan 1: "Let's send the whole... picture if we have to"): the first look gets the whole camera frame, full size.
+    // Back-tested on 30 Fry's finds with the brand-word rule: 18 right vs 13 at today's small copy. FULL_WIDE = false brings back the small copy.
+    if (FULL_WIDE) small = full;
+    const tPrep = performance.now(); let jpeg = small.toDataURL("image/jpeg", FULL_WIDE ? 0.8 : 0.7);
+    if (FULL_WIDE ? jpeg.length > 5500000 : jpeg.length > 200000) jpeg = small.toDataURL("image/jpeg", FULL_WIDE ? 0.6 : 0.55);
     const tEnc = performance.now();
     const slowT = setTimeout(() => { if (aiBusy && $("state").textContent === "Asking AI") $("detail").innerHTML += "<br><small>Slow connection, still sending…</small>"; }, 8000);
     // Sonnet shelf, Haiku box (Eric, Dec 24 call: "Yeah, go ahead and build it."). Only this try copy does it; Ask AI elsewhere is unchanged.
@@ -1863,6 +1866,7 @@ async function lowNudge() {
   d.insertAdjacentHTML("beforeend", "<br><b>You're running low on galactic credits.</b>"
     + (BONUS_CODE_ON && BONUS_CODE ? " Use code " + esc(BONUS_CODE) + " when you buy 100 and get 25 more free." : ""));
 }
+const FULL_WIDE = true; // sh26: the first look gets the full camera frame (about 1 MB). false = the small copy (about 100 KB)
 const BRAND_WORD = true; // sh25 (Eric, Jan 1: "Add brand-word rule"): no box unless the brand word is read on the label. false = the old way
 // The item's brand word: the first real word of Kroger's name for it when Kroger has it, else of the item's own name.
 const BRAND_SKIP = new Set(["CT", "THE", "BACK", "WALL", "SHELF", "FROM", "BOTTOM", "TOP", "AISLE", "AISLES", "GLUTEN", "FREE", "DAIRY", "MILK", "PRODUCTS", "GROCERY", "HOUSEHOLD", "ORGANIC", "FRESH", "LEFT", "RIGHT", "SIDE", "FROZEN"]);
@@ -1888,7 +1892,7 @@ const GRID = false; // sh24 (Eric, Jan 1 in Fry's: "Switch it back."): grid off.
 const ONE_OPUS = false; // sh17 (Eric, Dec 30 in a store: "we're doing two step because the second step is crucial"): back to Haiku spot, Sonnet wide, Haiku close. true = one Opus look (sh13)
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2027-01-01-sh25"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2027-01-01-sh26"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
