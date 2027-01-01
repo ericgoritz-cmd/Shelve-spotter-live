@@ -1673,6 +1673,12 @@ $("aiBtn").onclick = async () => {
     if (error) { try { err = (await error.context.json()).error; } catch { err = err || error.message; } }
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
     let aiBox = null, unsure = false;
+    // sh25 (Eric, Jan 1: "Add brand-word rule"): a box only when the brand word is read on the item's own label.
+    // Otherwise it says "not sure", with no box, and the scan saves as not found (its pick is kept for review).
+    if (BRAND_WORD && !err && data && !data.out_of_reads && data.found && data.read) {
+      const bw = brandWord(name, (pre && pre.ref_name) || data.ref_name || "");
+      if (bw && !brandRead(bw, data.read)) data = { ...data, found: false, box: null, brand_miss: { word: bw, read: String(data.read).slice(0, 120), box: data.box || null, where: data.where || null, confidence: data.confidence || null } };
+    }
     // The brand box, when the AI saw the brand but not (surely) this exact item.
     const bb = data && Array.isArray(data.brand_box) && data.brand_box.length === 4 ? data.brand_box.map(Number) : null;
     const brandName = data && typeof data.brand === "string" ? data.brand.trim().slice(0, 30) : "";
@@ -1686,6 +1692,7 @@ $("aiBtn").onclick = async () => {
     if (nLeft != null && nLeft < 10) lowNudge();
     if (data && data.out_of_reads) setState("stop", "Out of galactic credits", "You've used all your galactic credits. Scanning with the camera still works.");
     else if (err) setState("stop", "AI couldn't help", esc(err));
+    else if (data.brand_miss) setState("warn", "Not sure this is your item", "I couldn't read <b>" + esc(data.brand_miss.word) + "</b> on a label here, so I left off the box. Step a little closer and tap Ask AI again." + "<br><small>Answered in " + secs + "s" + left + "</small>");
     else if (data.empty && Array.isArray(data.box)) {
       // Pull 2 saw the item's tag with an empty slot: this is its spot, but it looks sold out.
       const b = data.box.map(Number); grab.width = c.width; grab.height = c.height;
@@ -1733,7 +1740,7 @@ $("aiBtn").onclick = async () => {
         tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic, stop: data.stop || null, partial: !!data.partial, reads_left: data.reads_left ?? null, unsure: !!unsure,
         second_look: data.second_look || null, timing: { ...timing, total_ms: Math.round(tShown - tTap) },
         brand: brandName || null, brand_box: bb, brand_only: brandOnly,
-        tag_price: data.tag_price || null, grid: data.grid || null, store_spot: spotWords() || null, spot_from: shotLoc && shotLoc.kroger ? "kroger" : shotLoc ? "order" : null, store_unsure: storeUnsure, double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint, ref: data.ref_kind || null, prepped: !!data.prepped }, spot: data.spot || null };
+        tag_price: data.tag_price || null, grid: data.grid || null, brand_miss: data.brand_miss || null, store_spot: spotWords() || null, spot_from: shotLoc && shotLoc.kroger ? "kroger" : shotLoc ? "order" : null, store_unsure: storeUnsure, double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint, ref: data.ref_kind || null, prepped: !!data.prepped }, spot: data.spot || null };
       const scanP = (async () => {
         let ocr = null; try { const d = await within(recognize(c, "11"), 6000); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
         // A brand box is not a find: saved as not found, with no item box, so "Found here before" never brings it back.
@@ -1856,11 +1863,32 @@ async function lowNudge() {
   d.insertAdjacentHTML("beforeend", "<br><b>You're running low on galactic credits.</b>"
     + (BONUS_CODE_ON && BONUS_CODE ? " Use code " + esc(BONUS_CODE) + " when you buy 100 and get 25 more free." : ""));
 }
+const BRAND_WORD = true; // sh25 (Eric, Jan 1: "Add brand-word rule"): no box unless the brand word is read on the label. false = the old way
+// The item's brand word: the first real word of Kroger's name for it when Kroger has it, else of the item's own name.
+const BRAND_SKIP = new Set(["CT", "THE", "BACK", "WALL", "SHELF", "FROM", "BOTTOM", "TOP", "AISLE", "AISLES", "GLUTEN", "FREE", "DAIRY", "MILK", "PRODUCTS", "GROCERY", "HOUSEHOLD", "ORGANIC", "FRESH", "LEFT", "RIGHT", "SIDE", "FROZEN"]);
+function brandWord(name, refName) {
+  for (const src of [refName, name]) {
+    const w = String(src || "").toUpperCase().replace(/[’']/g, "").split(/[^A-Z0-9]+/).filter(t => !BRAND_SKIP.has(t) && /^[A-Z]/.test(t) && /[A-Z]{2}/.test(t))[0];
+    if (w) return w;
+  }
+  return "";
+}
+// Read on the label: the word itself, or off by one letter for longer words (a blurry letter), hyphens and spaces ignored.
+function brandRead(word, read) {
+  const w = word.toUpperCase().replace(/[^A-Z0-9]/g, ""), r = String(read || "").toUpperCase().replace(/[’']/g, "");
+  if (!w) return true;
+  if (r.replace(/[^A-Z0-9]/g, "").includes(w)) return true;
+  if (w.length < 5) return false;
+  const near = (a, b) => { if (Math.abs(a.length - b.length) > 1) return false; let i = 0, j = 0, e = 0;
+    while (i < a.length && j < b.length) { if (a[i] === b[j]) { i++; j++; continue; } if (++e > 1) return false; if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; } }
+    return e + (a.length - i) + (b.length - j) <= 1; };
+  return r.split(/[^A-Z0-9]+/).some(t => near(t, w));
+}
 const GRID = false; // sh24 (Eric, Jan 1 in Fry's: "Switch it back."): grid off. sh23 (Eric, Jan 1 call: "let's switch to this"): the Sonnet shelf grid first when the store lists the shelf. false = today's Sonnet + Haiku only
 const ONE_OPUS = false; // sh17 (Eric, Dec 30 in a store: "we're doing two step because the second step is crucial"): back to Haiku spot, Sonnet wide, Haiku close. true = one Opus look (sh13)
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2027-01-01-sh24"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2027-01-01-sh25"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
