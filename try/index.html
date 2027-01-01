@@ -1572,11 +1572,69 @@ $("aiBtn").onclick = async () => {
           }
         } } catch {}
     }
+    // sh23 (Eric, Jan 1 call: "let's switch to this... let me get it on my phone and I'll give it a test drive"): the shelf grid.
+    // When the store lists the item's shelf (Kroger), Sonnet counts the shelves on the small photo (one read), then reads sharp tiles
+    // cut here from the 4K frame: 5 tiles across Kroger's shelf first, then the shelves above and below. Row = shelf from the floor,
+    // letter = column, A at the left. Nothing found there: today's Sonnet + Haiku search runs, with no second read.
+    // GRID = false brings back the old order (saved spot, then Sonnet + Haiku).
+    let gridTry = null, gridPass = spotPass;
+    const gridN = parseInt(shotLoc && shotLoc.shelf, 10);
+    if (!ONE_OPUS && !data && GRID && gridN >= 1 && gridN <= 20) {
+      setState("scan", "Asking AI", "Checking shelf " + gridN + " from the bottom, where the store lists it…");
+      const tG = performance.now();
+      try {
+        const rS = await sb.functions.invoke("shelf-pull", { body: { mode: "shelves", item: name.slice(0, 160), image: jpeg, pass: spotPass } });
+        let dS = rS.error ? null : rS.data;
+        if (rS.error) { try { const j = await rS.error.context.json(); if (j && j.out_of_reads) { data = j; } } catch {} }
+        if (dS && Array.isArray(dS.shelves)) {
+          gridPass = dS.pass;
+          gridTry = { n: gridN, shelves: dS.shelves.length, shelves_ms: Math.round(performance.now() - tG), reads_left: dS.reads_left, steps: [] };
+          const rows = new Map(dS.shelves.map(x => [x.n, x]));
+          const FW = full.width, FH = full.height, COLS = 5, cells = {};
+          const cut = (ns) => { const out = [];
+            for (const n of ns) { const row = rows.get(n); if (!row) continue;
+              const top = Math.max(0, row.top - 3), bot = Math.min(100, row.bottom + 2); if (bot - top < 1) continue;
+              for (let k = 0; k < COLS; k++) {
+                const x0 = Math.max(0, (k / COLS - 0.04) * FW), x1 = Math.min(FW, ((k + 1) / COLS + 0.04) * FW), y0 = top / 100 * FH, y1 = bot / 100 * FH;
+                const nm = n + "ABCDE"[k]; cells[nm] = [x0, y0, x1, y1];
+                const z = Math.min(1, 900 / Math.max(x1 - x0, y1 - y0)), tc = document.createElement("canvas");
+                tc.width = Math.max(1, Math.round((x1 - x0) * z)); tc.height = Math.max(1, Math.round((y1 - y0) * z));
+                tc.getContext("2d").drawImage(full, x0, y0, x1 - x0, y1 - y0, 0, 0, tc.width, tc.height);
+                out.push({ name: nm, image: tc.toDataURL("image/jpeg", 0.82).replace(/^data:image\/\w+;base64,/, "") });
+              } }
+            return out; };
+          const colWord = { A: "on the left", B: "left of the middle", C: "in the middle", D: "right of the middle", E: "on the right" };
+          for (const ns of [[gridN], [gridN + 1, gridN - 1]]) {
+            const tiles = cut(ns); if (!tiles.length) continue;
+            if (ns.length > 1) setState("scan", "Asking AI", "Not on shelf " + gridN + ". Checking the shelves above and below…");
+            const tT = performance.now();
+            const rT = await sb.functions.invoke("shelf-pull", { body: { mode: "tiles", price_hint: true, store_spot: spotWords() || undefined, item: name.slice(0, 160), price: shotPrice || 0,
+              pass: dS.pass, tiles, ref: orderRef || (pre && pre.ref) || undefined, ref_kind: orderRef ? "order" : "kroger", name_brand: !!(pre && pre.name_brand) } });
+            const dT = rT.error || !rT.data || rT.data.error ? null : rT.data;
+            gridTry.steps.push({ rows: ns.filter(n => rows.has(n)), ms: Math.round(performance.now() - tT), found: !!(dT && dT.found), tile: dT && dT.tile || null, conf: dT && dT.confidence || null, server: dT && dT.timing || null });
+            if (dT && dT.found && Array.isArray(dT.box) && cells[dT.tile]) {
+              const [x0, y0, x1, y1] = cells[dT.tile], bb = dT.box;
+              const fx = v => v / FW * 100, fy = v => v / FH * 100;
+              data = { model: "sonnet grid", found: true, confidence: dT.confidence, read: dT.read, pull: "found", tile: dT.tile,
+                where: "Shelf " + parseInt(dT.tile, 10) + " from the bottom, " + (colWord[dT.tile.slice(-1)] || ""),
+                box: [fx(x0 + bb[0] / 100 * (x1 - x0)), fy(y0 + bb[1] / 100 * (y1 - y0)), fx(x0 + bb[2] / 100 * (x1 - x0)), fy(y0 + bb[3] / 100 * (y1 - y0))],
+                reads_left: dS.reads_left, ref_kind: orderRef ? "order" : (pre && pre.ref ? "kroger" : null), prepped: !!pre, name_brand: !!(pre && pre.name_brand), shelf: null,
+                timing: { grid_ms: Math.round(performance.now() - tG) } };
+              break;
+            }
+          }
+          gridTry.ms = Math.round(performance.now() - tG);
+        }
+      } catch {}
+      if (data) { data.grid = gridTry; if (spotTry) data.spot = spotTry; }
+    }
     if (!ONE_OPUS && !data) {
-      if (spot) setState("scan", "Asking AI", "Not at the saved spot. Looking at the whole shelf for " + q(name) + "…");
-      ({ data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", price_hint: true, store_spot: spotWords() || undefined, item: name.slice(0, 160), image: jpeg, price: shotPrice || 0, order_ref: orderRef || undefined, pass: spotPass, ...preBody } }));
+      if (gridTry) setState("scan", "Asking AI", "Not on the store's shelf. Looking at the whole shelf for " + q(name) + "…");
+      else if (spot) setState("scan", "Asking AI", "Not at the saved spot. Looking at the whole shelf for " + q(name) + "…");
+      ({ data, error } = await sb.functions.invoke("shelf-pull", { body: { mode: "wide", price_hint: true, store_spot: spotWords() || undefined, item: name.slice(0, 160), image: jpeg, price: shotPrice || 0, order_ref: orderRef || undefined, pass: gridPass, ...preBody } }));
       if (!error && data && !data.error && !data.out_of_reads) data = await closeLook(data);
       if (data && spotTry) data.spot = spotTry;
+      if (data && gridTry) data.grid = gridTry;
     }
     clearTimeout(slowT);
     async function closeLook(d1, fromSpot) {
@@ -1675,7 +1733,7 @@ $("aiBtn").onclick = async () => {
         tip: String(data.tip || "").slice(0, 200), model: data.model || null, secs: +secs, pic: hasPic, stop: data.stop || null, partial: !!data.partial, reads_left: data.reads_left ?? null, unsure: !!unsure,
         second_look: data.second_look || null, timing: { ...timing, total_ms: Math.round(tShown - tTap) },
         brand: brandName || null, brand_box: bb, brand_only: brandOnly,
-        tag_price: data.tag_price || null, store_spot: spotWords() || null, spot_from: shotLoc && shotLoc.kroger ? "kroger" : shotLoc ? "order" : null, store_unsure: storeUnsure, double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint, ref: data.ref_kind || null, prepped: !!data.prepped }, spot: data.spot || null };
+        tag_price: data.tag_price || null, grid: data.grid || null, store_spot: spotWords() || null, spot_from: shotLoc && shotLoc.kroger ? "kroger" : shotLoc ? "order" : null, store_unsure: storeUnsure, double: { pull: data.pull || null, empty: !!data.empty, probably: data.probably || null, read: String(data.read || "").slice(0, 160), hint, ref: data.ref_kind || null, prepped: !!data.prepped }, spot: data.spot || null };
       const scanP = (async () => {
         let ocr = null; try { const d = await within(recognize(c, "11"), 6000); ocr = { w: (d.words || []).map(w => ({ text: w.text, conf: w.confidence, ...w.bbox })), tw: [] }; } catch {}
         // A brand box is not a find: saved as not found, with no item box, so "Found here before" never brings it back.
@@ -1798,10 +1856,11 @@ async function lowNudge() {
   d.insertAdjacentHTML("beforeend", "<br><b>You're running low on galactic credits.</b>"
     + (BONUS_CODE_ON && BONUS_CODE ? " Use code " + esc(BONUS_CODE) + " when you buy 100 and get 25 more free." : ""));
 }
+const GRID = true; // sh23 (Eric, Jan 1 call: "let's switch to this"): the Sonnet shelf grid first when the store lists the shelf. false = today's Sonnet + Haiku only
 const ONE_OPUS = false; // sh17 (Eric, Dec 30 in a store: "we're doing two step because the second step is crucial"): back to Haiku spot, Sonnet wide, Haiku close. true = one Opus look (sh13)
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2027-01-01-sh22"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2027-01-01-sh23"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
