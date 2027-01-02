@@ -1866,7 +1866,7 @@ async function lowNudge() {
   d.insertAdjacentHTML("beforeend", "<br><b>You're running low on galactic credits.</b>"
     + (BONUS_CODE_ON && BONUS_CODE ? " Use code " + esc(BONUS_CODE) + " when you buy 100 and get 25 more free." : ""));
 }
-const BUBBLE_GO = true; // sh27: an item from the bubble starts the camera and the 3, 2, 1 by itself. false = the old way
+const BUBBLE_GO = true; // sh28: an item from the bubble opens the camera live (no countdown; they tap Ask AI). false = the old way
 const FULL_WIDE = true; // sh26: the first look gets the full camera frame (about 1 MB). false = the small copy (about 100 KB)
 const BRAND_WORD = true; // sh25 (Eric, Jan 1: "Add brand-word rule"): no box unless the brand word is read on the label. false = the old way
 // The item's brand word: the first real word of Kroger's name for it when Kroger has it, else of the item's own name.
@@ -1893,7 +1893,7 @@ const GRID = false; // sh24 (Eric, Jan 1 in Fry's: "Switch it back."): grid off.
 const ONE_OPUS = false; // sh17 (Eric, Dec 30 in a store: "we're doing two step because the second step is crucial"): back to Haiku spot, Sonnet wide, Haiku close. true = one Opus look (sh13)
 const TUNING = {"MATCH_AT":0.55,"MAYBE_AT":0.45,"LABEL_AT":0.45,"LABEL_VCOV_AT":0.5,"LABEL_LOW_AT":0.3,"LEARNED_AT":0.6};
 const MATCH_AT = TUNING.MATCH_AT, MAYBE_AT = TUNING.MAYBE_AT;
-const APP_VERSION = "2027-01-01-sh27"; // tap2 = Found here before (saved finds)
+const APP_VERSION = "2027-01-02-sh28"; // tap2 = Found here before (saved finds)
 // Stay current: Shelfie keeps Find it open in the background, so a fixed copy could stay old for hours.
 // On opening, and each time you come back to it, check the published copy; if it's newer, reload, but never mid-find.
 async function checkForNewer() {
@@ -2735,7 +2735,7 @@ window.shelfieUseItem = it => { try {
     order = [pick(it), ...it.queue.map(pick)].filter(x => x.name); current = 0; saveOrder(); drawList();
     useItem(order[0]); setMini(true);
   } else useItem(it);
-  // sh27: an item from the bubble (no list id, no walk) starts the camera and the 3, 2, 1 by itself.
+  // sh28: an item from the bubble (no list id, no walk) opens the camera live; they tap Ask AI themselves.
   if (BUBBLE_GO && !it.sid && !Array.isArray(it.queue) && it.name) setTimeout(() => bubbleGo(nameVal()), 0);
   return true; } catch (e) { return false; } };
 // sh27 (Eric, Jan 1: the bubble's Find on shelf "freezes. There's no countdown for the dot."): when the bubble hands Find it an item,
@@ -2748,7 +2748,7 @@ async function bubbleGo(name) {
   if (bubbleGoFor === name && Date.now() - bubbleGoAt < 8000) return; // handed over twice: one go
   bubbleGoFor = name; bubbleGoAt = Date.now();
   if (aiBusy) {
-    setState("scan", "Finishing your last find", "Its answer is on the way. " + q(name) + " is next.");
+    setState("scan", "Finishing your last find", "Its answer is on the way. Then the camera opens for " + q(name) + ".");
     for (let i = 0; i < 150 && aiBusy; i++) await new Promise(r => setTimeout(r, 200));
     if (aiBusy || nameVal() !== name) return;
     freshScreen();
@@ -2756,10 +2756,7 @@ async function bubbleGo(name) {
   if (!running) { await $("startBtn").onclick(); if (!running) return; }
   else { try { await cameraBack(); } catch {} }
   for (let i = 0; i < 30 && !video.videoWidth; i++) await new Promise(r => setTimeout(r, 100));
-  if (nameVal() !== name || aiBusy) return;
-  if (!(await countdown321())) return;
-  if (!running || nameVal() !== name) return;
-  $("aiBtn").onclick();
+  // sh28 (Eric, Jan 2: people "are not going to be ready for it"): no countdown and no Ask AI by itself. The camera is live; they tap Ask AI.
 }
 
 // The checklist
