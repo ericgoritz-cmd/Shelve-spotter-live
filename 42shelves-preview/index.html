@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>42 Shelves: stop hunting, start finding</title>
+<meta name="description" content="Point your phone at the shelf, and 42 Shelves shows you exactly where your item is. The first 500 testers join the Founders Club.">
+<meta property="og:title" content="42 Shelves: stop hunting, start finding">
+<meta property="og:description" content="Point your phone at the shelf, and 42 Shelves shows you exactly where your item is. The first 500 testers join the Founders Club.">
+<meta property="og:image" content="https://42shelves.com/42-shelves-logo.png">
+<meta property="og:type" content="website">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#121c33">
+<link rel="icon" href="42-shelves-icon.png">
+<style>
+  :root { --navy:#121c33; --navy2:#1b2948; --yellow:#f6c445; --ink:#121c33; --text:#eef1f7; --muted:#b7c0d3; --green:#22b35e; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; background:var(--navy); color:var(--text); font:17px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width:480px; margin:0 auto; padding:22px 18px 36px; text-align:center; }
+  .logo-tile { background:#f9faf5; border-radius:24px; padding:14px; margin:0 auto 22px; width:220px; }
+  .logo-tile img { display:block; width:100%; height:auto; }
+  h1 { font-size:2.1rem; line-height:1.1; margin:0 0 10px; letter-spacing:-.5px; }
+  h1 span { color:var(--yellow); }
+  .lead { margin:0 0 22px; color:var(--muted); font-size:1.08rem; }
+  .founders { background:var(--yellow); color:var(--ink); border-radius:16px; padding:16px 18px; margin:0 0 22px; text-align:left; }
+  .founders b { display:block; font-size:1.15rem; margin-bottom:4px; }
+  .btn { display:block; font-weight:800; font-size:1.1rem; padding:16px; border-radius:14px; background:var(--yellow); color:var(--ink); text-decoration:none; box-shadow:0 4px 0 #c99a1f; }
+  .btn:focus, .btn:hover { filter:brightness(1.05); outline:3px solid #fff; outline-offset:2px; }
+  .card { background:var(--navy2); border-radius:18px; padding:20px 18px; margin:0 0 20px; }
+  .card h2 { font-size:1.2rem; margin:0 0 14px; }
+  .steps { list-style:none; margin:0; padding:0; text-align:left; }
+  .steps li { display:flex; gap:14px; align-items:center; margin:0 0 14px; }
+  .steps li:last-child { margin-bottom:0; }
+  .icon { flex:none; width:48px; height:48px; border-radius:14px; background:var(--navy); display:flex; align-items:center; justify-content:center; }
+  .icon svg { width:28px; height:28px; stroke:var(--yellow); fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .steps b { color:#fff; }
+  .info p { margin:0 0 8px; color:var(--muted); }
+  .info p:last-of-type { margin-bottom:18px; }
+  .qr { display:block; width:200px; height:auto; margin:20px auto 6px; border-radius:12px; }
+  .small { font-size:.9rem; color:var(--muted); margin:0; }
+  a.text { color:var(--yellow); font-weight:600; }
+  footer { margin-top:8px; font-size:.85rem; color:var(--muted); }
+  .demo { position:relative; margin:0 auto 22px; width:100%; max-width:300px; aspect-ratio:720/1408; border-radius:22px; overflow:hidden; background:#0b1222; border:2px solid var(--navy2); }
+  .demo video { display:block; width:100%; height:100%; object-fit:cover; }
+  .demo .ph { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:20px; color:var(--muted); font-size:.95rem; }
+  form { text-align:left; }
+  label { display:block; font-weight:700; margin:0 0 6px; color:#fff; }
+  .field { margin-bottom:14px; }
+  input[type=text], input[type=email] { width:100%; font:inherit; padding:13px 14px; border:2px solid var(--navy); border-radius:12px; background:#fff; color:var(--ink); }
+  input:focus { outline:3px solid var(--yellow); outline-offset:1px; }
+  .phones { display:flex; gap:10px; }
+  .phones label { flex:1; display:flex; align-items:center; justify-content:center; gap:8px; padding:12px; border-radius:12px; background:var(--navy); font-weight:700; cursor:pointer; }
+  .phones input { accent-color:var(--yellow); width:18px; height:18px; }
+  .hint { display:block; font-weight:400; color:var(--muted); font-size:.88rem; margin-top:2px; }
+  .hp { position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden; }
+  button.btn { width:100%; border:0; cursor:pointer; font:inherit; font-weight:800; font-size:1.1rem; }
+  button.btn:disabled { opacity:.6; cursor:default; }
+  .msg { margin:12px 0 0; font-size:.95rem; }
+  .msg.bad { color:#ffb4a8; }
+  .done { text-align:center; }
+  .done .check { font-size:2.4rem; color:var(--yellow); line-height:1; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="logo-tile"><img src="42-shelves-logo.png" alt="42 Shelves, AI shelf spotter"></div>
+  <h1>Stop hunting.<br><span>Start finding.</span></h1>
+  <p class="lead">Point your phone at the shelf, and 42 Shelves shows you exactly where your item is.</p>
+
+  <div class="demo">
+    <video id="demo" src="demo.mp4" autoplay muted loop playsinline preload="auto" aria-label="42 Shelves demo: finding an item on the shelf"></video>
+    <div class="ph" id="demoPh" hidden>Your 19-second demo video goes here. It plays on its own, muted, and loops.</div>
+  </div>
+
+  <div class="founders">
+    <b>Founders Club</b>
+    The first 500 testers get founder status, free reads, exclusive coupon codes and premium access to the frontier models.
+  </div>
+
+  <section class="card">
+    <h2>How it works</h2>
+    <ol class="steps">
+      <li><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg></span><span><b>Load your list.</b> Add the items you need.</span></li>
+      <li><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg></span><span><b>42 Shelves will guide you to the right location</b> Hold your phone up toward the shelf, start your camera, and click Find it.</span></li>
+      <li><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/><circle cx="12" cy="12" r="3"/></svg></span><span><b>See it marked.</b> Your item lights up on the shelf.</span></li>
+    </ol>
+  </section>
+
+  <section class="card info">
+    <p>42 Shelves is in testing on Google Play now. New testers start with 50 free galactic credits.</p>
+    <p>It's on Android for now. iPhone folks can sign up for the waitlist.</p>
+    <form id="signup" novalidate>
+      <div class="field">
+        <label for="name">Your name</label>
+        <input type="text" id="name" autocomplete="name" maxlength="80" required>
+      </div>
+      <div class="field">
+        <label for="email">Your email
+          <span class="hint">On Android, use the Gmail on your phone. Google Play sends your tester invite there.</span>
+        </label>
+        <input type="email" id="email" autocomplete="email" inputmode="email" maxlength="200" required>
+      </div>
+      <div class="field">
+        <label>Your phone</label>
+        <div class="phones">
+          <label><input type="radio" name="device" value="Android" checked> Android</label>
+          <label><input type="radio" name="device" value="iPhone"> iPhone</label>
+        </div>
+      </div>
+      <div class="hp" aria-hidden="true">
+        <label for="website">Leave this empty</label>
+        <input type="text" id="website" tabindex="-1" autocomplete="off">
+      </div>
+      <button class="btn" type="submit" id="go">Claim my founder spot</button>
+      <p class="msg" id="msg" role="status" aria-live="polite"></p>
+    </form>
+    <div class="done" id="done" hidden>
+      <div class="check" aria-hidden="true">&#10003;</div>
+      <p id="doneText" style="color:#fff">You're in! Watch your email for your tester invite.</p>
+    </div>
+    <img class="qr" src="signup-qr.png" alt="QR code that opens the 42 Shelves tester sign-up form">
+    <p class="small">On a computer? Scan this with your phone to sign up.</p>
+  </section>
+
+  <section class="card">
+    <h2>Contact</h2>
+    <p style="margin:0"><a class="text" href="mailto:eric@egorwerks.com">eric@egorwerks.com</a></p>
+  </section>
+
+  <footer>42 Shelves is made by <a class="text" href="https://egorwerks.com/">Egor Werks LLC</a> &middot; <a class="text" href="https://42shelves.com/privacy/">Privacy</a> &middot; <a class="text" href="https://42shelves.com/delete/">Delete account</a></footer>
+</main>
+<script>
+(function () {
+  var v = document.getElementById("demo");
+  v.addEventListener("error", function () { v.hidden = true; document.getElementById("demoPh").hidden = false; });
+  var URL = "https://wllclgrxmlberpapjnva.supabase.co/rest/v1/rpc/shelfie_site_signup";
+  var KEY = "sb_publishable_x3nx627PNjxLMQdzApFkLQ_xeIGunpU";
+  var form = document.getElementById("signup"), msg = document.getElementById("msg"), go = document.getElementById("go");
+  function say(t, bad) { msg.textContent = t; msg.className = "msg" + (bad ? " bad" : ""); }
+  function done(text) { form.hidden = true; document.getElementById("done").hidden = false; if (text) document.getElementById("doneText").textContent = text; }
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var name = document.getElementById("name").value.trim();
+    var email = document.getElementById("email").value.trim();
+    var device = (form.querySelector('input[name="device"]:checked') || {}).value || "Android";
+    var website = document.getElementById("website").value;
+    if (!name) { say("Please add your name.", true); return; }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { say("Please check your email address.", true); return; }
+    go.disabled = true; say("Saving your spot...");
+    fetch(URL, { method: "POST", headers: { "Content-Type": "application/json", "apikey": KEY },
+      body: JSON.stringify({ p_name: name, p_email: email, p_device: device, p_website: website })
+    }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function (res) {
+      if (res === "ok") done(device === "iPhone" ? "You're on the iPhone waitlist! We'll email you when it's ready." : "You're in! Watch your email for your tester invite.");
+      else if (res === "already") done("You're already signed up, so you're all set.");
+      else { go.disabled = false; say(res === "busy" ? "Lots of sign-ups right now. Please try again in a minute." : "Please check your name and email and try again.", true); }
+    }).catch(function () { go.disabled = false; say("Something went wrong. Please try again in a minute.", true); });
+  });
+})();
+</script>
+</body>
+</html>
